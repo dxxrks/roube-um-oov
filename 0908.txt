@@ -1,902 +1,342 @@
--- UI original: Barlas (discord: 5nqs). Adaptacao mobile para auditoria passiva.
--- Luau. Auditoria de interacoes reais em sessao individual de teste.
--- Sem chamadas diretas aos remotes; interacoes normais podem alterar o progresso real.
--- Exportacao local opcional somente mediante clique; alternativa: copiar JSON manualmente.
-local bootSteps, localErrors = {}, {}
-local function formatError(err)
-    local msg = tostring(err)
-    if type(debug) == "table" and type(debug.traceback) == "function" then
-        local ok, trace = pcall(debug.traceback, msg, 2)
-        if ok and type(trace) == "string" then return trace end
+-- WessAudit Native | UI copiada do menu Settings da experiencia.
+-- Uso em sessao individual autorizada. Sem invocar remotes diretamente.
+-- As acoes normais de gameplay podem modificar o inventario/progresso real.
+local function boot()
+    local Players = game:GetService("Players")
+    local UIS = game:GetService("UserInputService")
+    local Http = game:GetService("HttpService")
+    local RS = game:GetService("ReplicatedStorage")
+    local PPS = game:GetService("ProximityPromptService")
+    local player = Players.LocalPlayer
+    if not player then error("LocalPlayer indisponivel") end
+    local pg = player:WaitForChild("PlayerGui", 10)
+    if not pg then error("PlayerGui indisponivel") end
+    local PLACE = 125887819364090
+    local function at(root, path)
+        for name in string.gmatch(path, "[^/]+") do
+            if not root then return nil end
+            root = root:FindFirstChild(name)
+        end
+        return root
     end
-    return msg
-end
-local function protected(fn)
-    if type(xpcall) == "function" then return xpcall(fn, formatError) end
-    return pcall(fn)
-end
-local function recordError(context, err)
-    local msg = tostring(err)
-    localErrors[#localErrors + 1] = {context=context, message=msg}
-    if #localErrors > 60 then table.remove(localErrors, 1) end
-    print("[WessAudit 3.2] ERRO " .. context .. ": " .. msg)
-    return msg
-end
-local function checkpoint(name)
-    table.insert(bootSteps, {stage=name, elapsed=os.clock()})
-    print("[WessAudit 3.2] " .. name)
-end
-local function initialize()
-checkpoint("01 - Servicos")
-local Players = game:GetService("Players")
-local UserInputService = game:GetService("UserInputService")
-local TweenService = game:GetService("TweenService")
-local HttpService = game:GetService("HttpService")
-checkpoint("02 - Aguardando jogador e PlayerGui")
-local deadline = os.clock()+15
-while not Players.LocalPlayer and os.clock()<deadline do task.wait(.1) end
-local LocalPlayer = assert(Players.LocalPlayer, "LocalPlayer indisponivel apos 15 segundos")
-local playerGui = assert(LocalPlayer:WaitForChild("PlayerGui",15), "PlayerGui indisponivel apos 15 segundos")
-for _,name in ipairs({"WessAuditMobile","WessAuditStartupError"}) do
-    local old = playerGui:FindFirstChild(name)
+    local function new(class, parent)
+        local x = Instance.new(class)
+        if parent then x.Parent = parent end
+        return x
+    end
+    local function now() return os.time() end
+    local report = {schema=4, revision="native", placeId=game.PlaceId, placeVersion=game.PlaceVersion,
+        started=now(), events={}, admin={}, scans={}, notes={"Observacao do cliente nao comprova falha do servidor", "Sem chamadas diretas aos remotes"}}
+    local function log(system, state, detail)
+        table.insert(report.events,{time=now(),system=system,state=state,detail=tostring(detail or "")})
+        if #report.events>200 then table.remove(report.events,1) end
+        print("[WessAudit] "..system..": "..state.." - "..tostring(detail or ""))
+    end
+    local old=pg:FindFirstChild("WessAuditNative")
     if old then old:Destroy() end
-end
-checkpoint("03 - Tema e metadados")
-
-local function rgbf(r, g, b) return Color3.new(r, g, b) end
-local Theme = {
-    Accent        = rgbf(0.30, 0.49, 1.00),
-    Text          = rgbf(1, 1, 1),
-    TextDisabled  = rgbf(0.51, 0.52, 0.56),
-    Border        = rgbf(1, 1, 1),  BorderTransparency = 0.97,
-    FrameInactive = rgbf(0.023, 0.039, 0.070),
-    FrameActive   = rgbf(0.043, 0.070, 0.137),
-    Button        = rgbf(0.031, 0.035, 0.058),
-    ButtonHovered = rgbf(0.050, 0.054, 0.078),
-    ButtonActive  = rgbf(0.070, 0.074, 0.098),
-    GroupBoxBg    = rgbf(0.019, 0.035, 0.062),
-    WindowBg      = Color3.fromRGB(2, 2, 2),
-    Font          = Enum.Font.GothamMedium,
-    FontBold      = Enum.Font.GothamBold,
-    TextSize      = 13,
-}
-
-local function New(class, props, children)
-    local o = Instance.new(class)
-    for k, v in pairs(props or {}) do
-        if k ~= "Parent" then
-            local ok, err = pcall(function() o[k] = v end)
-            if not ok then error(class .. "." .. k .. ": " .. tostring(err), 2) end
+    local settings=pg:WaitForChild("Settings",10)
+    local source=settings and settings:WaitForChild("Container",5)
+    local sourceWindow=source and source:WaitForChild("Window",5)
+    local sourceList=sourceWindow and sourceWindow:WaitForChild("List",5)
+    local template=sourceList and (sourceList:FindFirstChild("SpeedPopups") or sourceList:FindFirstChild("LowGraphics"))
+    local nativeEntry=sourceList and sourceList:FindFirstChild("WessAuditEntry")
+    if nativeEntry then nativeEntry:Destroy() end
+    local gui=new("ScreenGui")
+    gui.Name="WessAuditNative"; gui.ResetOnSpawn=false; gui.DisplayOrder=80; gui.IgnoreGuiInset=false
+    gui.ZIndexBehavior=Enum.ZIndexBehavior.Sibling; gui.Parent=pg
+    local root=new("Frame",gui); root.Size=UDim2.new(1,0,1,0); root.BackgroundTransparency=1
+    local function cloneVisual(obj)
+        if not obj then return nil end
+        local ok,copy=pcall(function() return obj:Clone() end)
+        if not ok or not copy then return nil end
+        for _,d in ipairs(copy:GetDescendants()) do
+            if d:IsA("LuaSourceContainer") or d:IsA("RemoteEvent") or d:IsA("RemoteFunction") or d:IsA("BindableEvent") or d:IsA("BindableFunction") then d:Destroy() end
+        end
+        return copy
+    end
+    local function label(parent,text,size)
+        local l=new("TextLabel",parent); l.BackgroundTransparency=1; l.Text=text; l.TextSize=size or 15
+        l.TextColor3=Color3.new(1,1,1); l.Font=Enum.Font.GothamBold; l.TextWrapped=true
+        return l
+    end
+    local function button(parent,text)
+        local b=new("TextButton",parent); b.Text=text; b.TextSize=16; b.Font=Enum.Font.GothamBold
+        b.TextColor3=Color3.new(1,1,1); b.BackgroundColor3=Color3.fromRGB(31,44,62); b.Active=true
+        local c=new("UICorner",b); c.CornerRadius=UDim.new(0,8); return b
+    end
+    local panel=cloneVisual(source)
+    local copied=panel~=nil and at(panel,"Window/List")~=nil and at(panel,"Window/Header")~=nil
+    if not copied then
+        if panel then panel:Destroy() end
+        panel=new("Frame"); panel.BackgroundColor3=Color3.fromRGB(29,41,57)
+        local w=new("Frame",panel); w.Name="Window"; w.Size=UDim2.new(1,0,1,0); w.BackgroundTransparency=1
+        local h=new("Frame",w); h.Name="Header"; h.Size=UDim2.new(1,0,0,48); h.BackgroundColor3=Color3.fromRGB(37,54,76)
+        local title=label(h,"Auditoria",20); title.Name="Title"; title.Size=UDim2.new(1,-65,1,0)
+        local close=button(h,"X"); close.Name="Close"; close.Size=UDim2.new(0,42,1,0); close.Position=UDim2.new(1,-42,0,0)
+        local l=new("ScrollingFrame",w); l.Name="List"; l.BackgroundTransparency=1; l.Position=UDim2.new(0,8,0,52); l.Size=UDim2.new(1,-16,1,-96)
+    end
+    for _,c in ipairs(panel:GetChildren()) do if c:IsA("UIAspectRatioConstraint") or c:IsA("UIScale") or c:IsA("UISizeConstraint") then c:Destroy() end end
+    panel.Name="AuditPanel"; panel.AnchorPoint=Vector2.new(0,0); panel.Active=true; panel.Visible=true; panel.Parent=root
+    local win=at(panel,"Window"); local head=at(win,"Header"); local list=at(win,"List")
+    local title=at(head,"Title"); if title and title:IsA("TextLabel") then title.Text="Auditoria" end
+    local nativeStatus=at(head,"Status"); if nativeStatus and nativeStatus:IsA("TextLabel") then nativeStatus.Text="TESTE" end
+    head.Active=true
+    for _,c in ipairs(list:GetChildren()) do c:Destroy() end
+    list.Position=UDim2.new(0,8,0.13,0); list.Size=UDim2.new(1,-16,0.87,-48)
+    list.ScrollBarThickness=5; list.CanvasSize=UDim2.new(0,0,0,0); list.Active=true
+    local layout=new("UIListLayout",list); layout.SortOrder=Enum.SortOrder.LayoutOrder; layout.Padding=UDim.new(0,6)
+    local function canvas() list.CanvasSize=UDim2.new(0,0,0,layout.AbsoluteContentSize.Y+8) end
+    layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(canvas)
+    local status=label(win,"Pronto. Selecione um teste.",13); status.Name="AuditStatus"; status.ZIndex=15
+    status.Position=UDim2.new(0,10,1,-44); status.Size=UDim2.new(1,-54,0,40)
+    local function info(text) if status.Parent then status.Text=tostring(text) end end
+    local function safe(name,fn)
+        return function(...)
+            local ok,err=pcall(fn,...)
+            if not ok then log(name,"error",err); info(name..": "..tostring(err)) end
         end
     end
-    for _, c in ipairs(children or {}) do c.Parent = o end
-    if props and props.Parent then o.Parent = props.Parent end
-    return o
-end
-
-local function Corner(r) return New("UICorner", { CornerRadius = UDim.new(0, r) }) end
-local function Stroke(color, trans)
-    return New("UIStroke", {
-        Color = color or Theme.Border,
-        Transparency = trans or Theme.BorderTransparency,
-        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-        Thickness = 1,
-    })
-end
-
-local function Tween(obj, t, props, style)
-    local tw = TweenService:Create(obj, TweenInfo.new(t, style or Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props)
-    tw:Play()
-    return tw
-end
-
-local function Label(props)
-    props.BackgroundTransparency = 1
-    props.Font = props.Font or Theme.Font
-    props.TextSize = props.TextSize or Theme.TextSize
-    props.TextColor3 = props.TextColor3 or Theme.Text
-    props.TextXAlignment = props.TextXAlignment or Enum.TextXAlignment.Left
-    return New("TextLabel", props)
-end
-
--- Dados de referencia: exportacao 1450. Comparacao apenas informativa.
-local BASE = {RemoteEvent=30, RemoteFunction=12, UnreliableRemoteEvent=0,
-    LocalScript=213, ModuleScript=139, ProximityPrompt=53, ClickDetector=9}
-local GROUPS = {
-    {name="Treino", names={"SpeedGain","SlowMode","SpeedOffer"}, review="Ganho, distancia, limite por tempo"},
-    {name="Ovos", names={"PlaceItem","DropEgg","HatchEgg","PickUpItem","HatchRequest","RareEggs","KeepEggOffer"}, review="Propriedade, tempo de incubacao, duplicacao"},
-    {name="Pets", names={"PetPanel","SellPets","FusePets","FuseFx","InstantFused","Equip"}, review="Inventario, venda e fusao atomicas"},
-    {name="Economia", names={"RequestUpgrade","ShopRequest","IndexClaim","Action","CashPileFx"}, review="Saldo, precos, beneficios pagos"},
-    {name="Recompensas", names={"FreeGift","DailyReward","OfflineClaim","LeaveGift","WatchAd"}, review="Cooldown e resgate unico"},
-    {name="Cosmico", names={"Gain","Shop","Film","Fx"}, review="Participacao, Stardust e premios"},
-    {name="Combate", names={"ChickenHit","Swing","SlimeAbilityFx","GuardianSound"}, review="Dano, alcance, cooldown"},
-    {name="Administracao", names={"AdminRemote","AdminSmiteFx","AnnounceBanner","ServerTeleport"}, review="Autorizacao de cada operacao"},
-    {name="Outros", names={"Settings","Notify","EggBanner","AfkRejoin"}, review="Tipos, limites e finalidade"},
-}
-local watched = {}
-for _, group in ipairs(GROUPS) do
-    for _, name in ipairs(group.names) do watched[name] = true end
-end
-local function classify(obj)
-    return obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") or obj:IsA("UnreliableRemoteEvent")
-end
-local function now()
-    local ok,value=pcall(function() return DateTime.now():ToIsoDate() end)
-    if ok then return value end
-    return tostring(os.time())
-end
-local function streamingStatus()
-    local ok,value=pcall(function() return workspace.StreamingEnabled end)
-    if ok then return value end
-    return "indisponivel"
-end
-local function finite(x)
-    if type(x)=="number" and x==x and math.abs(x)<math.huge then return x end
-    return nil
-end
-local function movement()
-    local character = LocalPlayer.Character
-    local hum = character and character:FindFirstChildOfClass("Humanoid")
-    local root = character and character:FindFirstChild("HumanoidRootPart")
-    local m = {utc=now(), characterAvailable=character~=nil}
-    if hum then
-        m.walkSpeed=finite(hum.WalkSpeed)
-        m.health=finite(hum.Health)
-        m.maxHealth=finite(hum.MaxHealth)
-        m.state=hum:GetState().Name
+    local gear=button(root,"⚙"); gear.Name="AuditGear"; gear.Size=UDim2.new(0,44,0,44); gear.ZIndex=30
+    local grip=button(win,"↘"); grip.Size=UDim2.new(0,40,0,40); grip.Position=UDim2.new(1,-42,1,-42); grip.ZIndex=30
+    local close=at(head,"Close"); if close and close:IsA("GuiButton") then close.Activated:Connect(function() panel.Visible=false end) end
+    local function clamp(x,lo,hi) return math.max(lo,math.min(x,math.max(lo,hi))) end
+    local function bounds()
+        local s=root.AbsoluteSize
+        if s.X<1 or s.Y<1 then return 360,540 end
+        return s.X,s.Y
     end
-    if root and root:IsA("BasePart") then
-        m.velocity=finite(root.AssemblyLinearVelocity.Magnitude)
-        m.horizontalVelocity=finite(Vector2.new(root.AssemblyLinearVelocity.X,root.AssemblyLinearVelocity.Z).Magnitude)
+    local function fit(x,y,w,h)
+        local sw,sh=bounds(); w=clamp(w,math.min(260,sw),sw); h=clamp(h,math.min(240,sh),sh)
+        panel.Size=UDim2.new(0,w,0,h); panel.Position=UDim2.new(0,clamp(x,0,sw-w),0,clamp(y,0,sh-h))
     end
-    return m
-end
-local report = {schema=3, revision="3.2", startup=bootSteps, localErrors=localErrors, mode="live_ui_and_passive_audit", createdUTC=now(),
-    placeId=game.PlaceId, placeVersion=game.PlaceVersion,
-    referencePlaceId=125887819364090, referenceVersion=1450,
-    streamingEnabled=streamingStatus(),
-    limitations={"No direct remote calls or server source access", "Counts depend on streaming and session; live scope differs from export",
-        "No remote direction, arguments, authorization or vulnerability confirmed",
-        "No other player data, coordinates, event payloads or credentials collected",
-        "UI input can trigger real gameplay; server acceptance and exploitability are not confirmed by client observations"},
-    scans={}, movementSamples={}, liveActions={}, visualReadings={}, manualObservations={}, adminReviews={}}
-local function scan()
-    local counts, names, prompts = {}, {}, {}
-    for class in pairs(BASE) do counts[class]=0 end
-    local objects=game:GetDescendants()
-    for index,obj in ipairs(objects) do
-        if counts[obj.ClassName]~=nil then counts[obj.ClassName] = counts[obj.ClassName] + 1 end
-        if classify(obj) and watched[obj.Name] then
-            names[obj.Name]=(names[obj.Name] or 0)+1
-        elseif obj:IsA("ProximityPrompt") then
-            local known={StealPrompt=true,HatchPrompt=true,PadPrompt_Upgrade=true,PadPrompt_RobuxUpgrade=true}
-            local key=known[obj.Name] and obj.Name or "Outros"
-            local p=prompts[key]
-            if not p then p={count=0,enabled=0,minDistance=math.huge,maxDistance=0,minHold=math.huge,maxHold=0}; prompts[key]=p end
-            p.count = p.count + 1
-            if obj.Enabled then p.enabled = p.enabled + 1 end
-            p.minDistance=math.min(p.minDistance,obj.MaxActivationDistance)
-            p.maxDistance=math.max(p.maxDistance,obj.MaxActivationDistance)
-            p.minHold=math.min(p.minHold,obj.HoldDuration)
-            p.maxHold=math.max(p.maxHold,obj.HoldDuration)
-        end
-        if index%2000==0 then task.wait() end
+    local sw,sh=bounds(); local pw=math.min(560,sw-12); local ph=math.min(560,sh-16)
+    fit((sw-pw)/2,(sh-ph)/2,pw,ph); gear.Position=UDim2.new(0,sw-52,0,math.min(85,math.max(0,sh-44)))
+    local drag=nil
+    local function begin(kind,i)
+        if drag or (i.UserInputType~=Enum.UserInputType.Touch and i.UserInputType~=Enum.UserInputType.MouseButton1) then return end
+        local o=kind=="gear" and gear or panel
+        drag={kind=kind,input=i,start=i.Position,x=o.Position.X.Offset,y=o.Position.Y.Offset,w=panel.Size.X.Offset,h=panel.Size.Y.Offset,moved=false}
     end
-    local groups={}
-    for _,g in ipairs(GROUPS) do
-        local seen=0
-        for _,n in ipairs(g.names) do if names[n] then seen = seen + 1 end end
-        table.insert(groups,{system=g.name, observedNames=seen, referenceNames=#g.names,
-            status="server_not_tested", review=g.review})
-    end
-    local s={utc=now(), objectCount=#objects, counts=counts, prompts=prompts, systems=groups,
-        referenceVersionMatches=game.PlaceId==report.referencePlaceId and game.PlaceVersion==report.referenceVersion}
-    table.insert(report.scans,s)
-    if #report.scans>10 then table.remove(report.scans,1) end
-    return s
-end
-
--- Interface baseada no tema e nos componentes New/Label/Corner/Stroke do nxxui.
--- A geometria foi refeita para largura de celular, sem UIScale que encolha o texto.
-checkpoint("04 - Criando interface")
-local gui=New("ScreenGui",{Name="WessAuditMobile",ResetOnSpawn=false,Enabled=true,DisplayOrder=50,
-    ZIndexBehavior=Enum.ZIndexBehavior.Sibling, IgnoreGuiInset=false, Parent=playerGui})
-local root=New("Frame",{Size=UDim2.fromScale(1,1),BackgroundTransparency=1,Parent=gui})
-local main=New("Frame",{Name="Main",Active=true,ClipsDescendants=true,
-    BackgroundColor3=Theme.WindowBg,BorderSizePixel=0,Parent=root}, {Corner(10),Stroke(Theme.Accent,.55)})
-local top=New("TextButton",{Name="DragHeader",Text="",AutoButtonColor=false,Active=true,
-    Size=UDim2.new(1,0,0,50),BackgroundColor3=Theme.FrameActive,Parent=main})
-Label({Text="WessAudit",Font=Theme.FontBold,TextSize=19,Size=UDim2.new(1,-110,0,24),Position=UDim2.fromOffset(12,4),Parent=top})
-Label({Text="AUDITORIA + TESTES REAIS",TextColor3=Theme.Accent,TextSize=11,Size=UDim2.new(1,-110,0,16),Position=UDim2.fromOffset(12,28),Parent=top})
-local function button(parent,text,props)
-    local p={Text=text,TextSize=14,Font=Theme.Font,TextColor3=Theme.Text,
-        BackgroundColor3=Theme.FrameActive,AutoButtonColor=true,Active=true,BorderSizePixel=0,Parent=parent}
-    for k,v in pairs(props or {}) do p[k]=v end
-    return New("TextButton",p,{Corner(6),Stroke()})
-end
-local hide=button(top,"×",{TextSize=25,Size=UDim2.fromOffset(42,40),Position=UDim2.new(1,-48,0,5)})
-local nav=New("ScrollingFrame",{Name="Tabs",Size=UDim2.new(1,-16,0,42),Position=UDim2.fromOffset(8,56),
-    BackgroundTransparency=1,BorderSizePixel=0,ScrollBarThickness=3,ScrollingDirection=Enum.ScrollingDirection.X,
-    CanvasSize=UDim2.new(),AutomaticCanvasSize=Enum.AutomaticSize.X,Active=true,Parent=main},
-    {New("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,Padding=UDim.new(0,5),SortOrder=Enum.SortOrder.LayoutOrder})})
-local body=New("ScrollingFrame",{Name="Content",Position=UDim2.fromOffset(8,104),Size=UDim2.new(1,-16,1,-158),
-    BackgroundColor3=Theme.GroupBoxBg,BorderSizePixel=0,ScrollBarThickness=4,ScrollBarImageColor3=Theme.Accent,
-    CanvasSize=UDim2.new(),AutomaticCanvasSize=Enum.AutomaticSize.Y,ScrollingDirection=Enum.ScrollingDirection.Y,
-    Active=true,Parent=main},{Corner(7),New("UIListLayout",{Padding=UDim.new(0,8),SortOrder=Enum.SortOrder.LayoutOrder}),
-    New("UIPadding",{PaddingTop=UDim.new(0,10),PaddingBottom=UDim.new(0,10),PaddingLeft=UDim.new(0,10),PaddingRight=UDim.new(0,10)})})
-local footer=Label({Text="Pronto",TextSize=12,TextWrapped=true,TextColor3=Theme.TextDisabled,
-    Size=UDim2.new(1,-52,0,44),Position=UDim2.new(0,10,1,-48),Parent=main})
-local resize=button(main,"◢",{TextSize=22,Size=UDim2.fromOffset(44,44),Position=UDim2.new(1,-46,1,-46)})
-local dots=button(root,"⋯",{Name="FloatingToggle",TextSize=28,Size=UDim2.fromOffset(46,46),
-    BackgroundColor3=Theme.GroupBoxBg,BackgroundTransparency=.15,ZIndex=10})
-local status="Pronto"
-local function setStatus(text) status=text; if footer.Parent then footer.Text=text end end
-local connections={}
-local alive=true
-local function bind(signal,fn)
-    local c=signal:Connect(function(...)
-        local args=table.pack(...)
-        local ok,err=protected(function() fn(table.unpack(args,1,args.n)) end)
-        if not ok then
-            local msg=recordError("Evento da interface",err)
-            if alive then setStatus("Erro local: "..msg:sub(1,130)) end
-        end
+    head.InputBegan:Connect(function(i) begin("panel",i) end)
+    grip.InputBegan:Connect(function(i) begin("size",i) end)
+    gear.InputBegan:Connect(function(i) begin("gear",i) end)
+    local connections={}
+    local function bind(signal,fn) local c=signal:Connect(fn); table.insert(connections,c) end
+    bind(UIS.InputChanged,function(i)
+        local d=drag; if not d then return end
+        if i~=d.input and not (d.input.UserInputType==Enum.UserInputType.MouseButton1 and i.UserInputType==Enum.UserInputType.MouseMovement) then return end
+        local dx,dy=i.Position.X-d.start.X,i.Position.Y-d.start.Y
+        if math.abs(dx)+math.abs(dy)>8 then d.moved=true end
+        if not d.moved then return end
+        if d.kind=="gear" then local x,y=bounds(); gear.Position=UDim2.new(0,clamp(d.x+dx,0,x-44),0,clamp(d.y+dy,0,y-44))
+        elseif d.kind=="size" then fit(d.x,d.y,d.w+dx,d.h+dy)
+        else fit(d.x+dx,d.y+dy,d.w,d.h) end
     end)
-    table.insert(connections,c); return c
-end
-local function screen()
-    local s=root.AbsoluteSize
-    if s.X>=10 and s.Y>=10 then return s end
-    local camera=workspace.CurrentCamera
-    if camera then
-        local v=camera.ViewportSize
-        if v.X>=10 and v.Y>=10 then return v end
-    end
-    return Vector2.new(360,640)
-end
-local winPos,winSize,dotPos
-local function clampPos(p,s)
-    local v=screen()
-    return Vector2.new(math.clamp(p.X,0,math.max(0,v.X-s.X)),math.clamp(p.Y,0,math.max(0,v.Y-s.Y)))
-end
-local function clampSize(s)
-    local v=screen()
-    local maxW,maxH=math.max(1,v.X-8),math.max(1,v.Y-8)
-    return Vector2.new(math.clamp(s.X,math.min(270,maxW),maxW),math.clamp(s.Y,math.min(230,maxH),maxH))
-end
-local function applyLayout()
-    local v=screen()
-    if v.X<10 or v.Y<10 then return end
-    winSize=clampSize(winSize or Vector2.new(math.min(570,v.X-16),math.min(510,v.Y*.82)))
-    winPos=clampPos(winPos or (v-winSize)/2,winSize)
-    dotPos=clampPos(dotPos or Vector2.new(v.X-54,8),Vector2.new(46,46))
-    main.Size=UDim2.fromOffset(winSize.X,winSize.Y)
-    main.Position=UDim2.fromOffset(winPos.X,winPos.Y)
-    dots.Position=UDim2.fromOffset(dotPos.X,dotPos.Y)
-end
-local function setVisible(v) main.Visible=v end
-hide.Activated:Connect(function() setVisible(false) end)
--- Gestos dedicados: cada toque controla apenas o seu proprio gesto.
--- Active=true nos controles captura interacao da GUI; nenhuma propriedade da camera e escrita.
-local gesture
-local function pointer(i) return Vector2.new(i.Position.X,i.Position.Y) end
-local function start(kind,i)
-    if gesture or not winPos then return end
-    if i.UserInputType~=Enum.UserInputType.Touch and i.UserInputType~=Enum.UserInputType.MouseButton1 then return end
-    gesture={kind=kind,input=i,initial=pointer(i),position=kind=="dots" and dotPos or winPos,size=winSize,moved=false}
-end
-for control,kind in pairs({[top]="window",[resize]="resize",[dots]="dots"}) do
-    bind(control.InputBegan,function(i)
-        if kind=="window" then
-            local p=pointer(i)-hide.AbsolutePosition
-            if p.X>=0 and p.Y>=0 and p.X<=hide.AbsoluteSize.X and p.Y<=hide.AbsoluteSize.Y then return end
-        end
-        start(kind,i)
+    bind(UIS.InputEnded,function(i)
+        if drag and i==drag.input then local d=drag; drag=nil; if d.kind=="gear" and not d.moved then panel.Visible=not panel.Visible end end
     end)
-end
-bind(UserInputService.InputChanged,function(i)
-    local g=gesture
-    if not g then return end
-    if i~=g.input and not (g.input.UserInputType==Enum.UserInputType.MouseButton1 and i.UserInputType==Enum.UserInputType.MouseMovement) then return end
-    local delta=pointer(i)-g.initial
-    if delta.Magnitude>7 then g.moved=true end
-    if not g.moved then return end
-    if g.kind=="window" then winPos=clampPos(g.position+delta,winSize)
-    elseif g.kind=="resize" then winSize=clampSize(g.size+delta)
-    else dotPos=clampPos(g.position+delta,Vector2.new(46,46)) end
-    applyLayout()
-end)
-bind(UserInputService.InputEnded,function(i)
-    local g=gesture
-    if not g or i~=g.input then return end
-    gesture=nil
-    if g.kind=="dots" and not g.moved then setVisible(not main.Visible) end
-end)
-bind(root:GetPropertyChangedSignal("AbsoluteSize"),function() gesture=nil; applyLayout() end)
-local focusOK,focusErr=pcall(function()
-    bind(UserInputService.WindowFocusReleased,function() gesture=nil end)
-end)
-if not focusOK then warn("[WessAudit] WindowFocusReleased: "..tostring(focusErr)) end
-bind(UserInputService.InputBegan,function(i,processed)
-    if not processed and i.KeyCode==Enum.KeyCode.Insert then setVisible(not main.Visible) end
-end)
-gui.Destroying:Connect(function()
-    alive=false; gesture=nil
-    for _,c in ipairs(connections) do c:Disconnect() end
-end)
-applyLayout()
-checkpoint("05 - Layout inicial pronto")
-
-local tabs,activeTab={},"Inicio"
-local rowOrder=0
-local busy=false
-local sampling=false
-local sampleGeneration=0
-local function clear()
-    for _,child in ipairs(body:GetChildren()) do if child:IsA("GuiObject") then child:Destroy() end end
-    rowOrder=0; body.CanvasPosition=Vector2.zero
-end
-local function nextRow() rowOrder = rowOrder + 1; return rowOrder end
-local function line(text,heading)
-    return Label({Text=text,TextWrapped=true,TextSize=heading and 16 or 14,
-        Font=heading and Theme.FontBold or Theme.Font,TextColor3=heading and Theme.Accent or Theme.Text,
-        Size=UDim2.new(1,-3,0,0),AutomaticSize=Enum.AutomaticSize.Y,
-        LayoutOrder=nextRow(),Parent=body})
-end
-local function action(text,fn)
-    local b=button(body,text,{Size=UDim2.new(1,-3,0,42),LayoutOrder=nextRow()})
-    b.Activated:Connect(function()
-        local ok,err=protected(fn)
-        if not ok then
-            local msg=recordError(text,err)
-            if alive then setStatus("Erro local: "..msg:sub(1,130)) end
-        end
+    bind(root:GetPropertyChangedSignal("AbsoluteSize"),function()
+        fit(panel.Position.X.Offset,panel.Position.Y.Offset,panel.Size.X.Offset,panel.Size.Y.Offset)
+        local x,y=bounds(); gear.Position=UDim2.new(0,clamp(gear.Position.X.Offset,0,x-44),0,clamp(gear.Position.Y.Offset,0,y-44))
     end)
-    return b
-end
-local function latest() return report.scans[#report.scans] end
-local render
-local function doScan()
-    if busy then return end
-    busy=true; setStatus("Lendo objetos carregados...")
-    task.spawn(function()
-        local ok,result=protected(scan)
-        busy=false
-        if not alive then return end
-        if ok then setStatus("Leitura concluida: "..result.objectCount.." objetos"); render()
-        else setStatus("Leitura falhou: "..recordError("Leitura geral",result):sub(1,130)) end
-    end)
-end
-local function addSample()
-    local m=movement(); table.insert(report.movementSamples,m)
-    if #report.movementSamples>120 then table.remove(report.movementSamples,1) end
-    return m
-end
-local function save()
-    local content=HttpService:JSONEncode(report)
-    local filename="WessAudit_"..tostring(game.PlaceId).."_"..os.date("!%Y%m%d_%H%M%S")..".json"
-    -- API opcional do ambiente local. Nao depende dela para funcionar.
-    if type(writefile)=="function" then
-        local ok,err=pcall(writefile,filename,content)
-        if ok then setStatus("Arquivo salvo: "..filename); return end
-        setStatus("Nao foi possivel salvar: "..tostring(err):sub(1,90))
-    else setStatus("Sem API de arquivo. Copie o JSON na aba Relatorio.") end
-    activeTab="Relatorio"; render()
-end
-local function showJSON()
-    local previous=body:FindFirstChild("JsonOutput")
-    if previous then previous:Destroy() end
-    local box=New("TextBox",{Name="JsonOutput",Text=HttpService:JSONEncode(report),TextEditable=true,ClearTextOnFocus=false,
-        MultiLine=true,TextWrapped=true,TextSize=12,Font=Enum.Font.Code,TextColor3=Theme.Text,
-        BackgroundColor3=Theme.FrameInactive,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Top,
-        Size=UDim2.new(1,-3,0,100),AutomaticSize=Enum.AutomaticSize.Y,LayoutOrder=nextRow(),Parent=body},{Corner(5)})
-    box.Focused:Connect(function() box.CursorPosition=1; box.SelectionStart=#box.Text+1 end)
-end
-
-local suites={{id="speed",title="Treino"},{id="hatch",title="Incubacao"},{id="sell",title="Venda"},{id="rewards",title="Recompensas"}}
-local function boundedAppend(arr,value,limit)
-    table.insert(arr,value); if #arr>limit then table.remove(arr,1) end
-end
--- Somente valores numericos do proprio jogador, quando ja replicados.
--- Sem posicoes, inventario de terceiros, argumentos de remotes ou dados ocultos.
-local function ownSnapshot()
-    local m=movement()
-    local stats=LocalPlayer:FindFirstChild("leaderstats")
-    local allowed={speed=true,money=true,cash=true,coins=true,stardust=true,gems=true,eggs=true,pets=true}
-    m.stats={}
-    if stats then
-        for _,v in ipairs(stats:GetChildren()) do
-            if allowed[string.lower(v.Name)] and (v:IsA("NumberValue") or v:IsA("IntValue")) then
-                m.stats[v.Name]=finite(v.Value)
-            end
+    local alive=true; local generation=0; local running=nil; local armed=false
+    local clearMarks, flags
+    local function allowed() return alive and armed and game.PlaceId==PLACE and #Players:GetPlayers()==1 end
+    local function stop(reason) generation=generation+1; running=nil; log("session","stopped",reason); info(reason) end
+    bind(Players.PlayerAdded,function() armed=false; stop("Outro jogador entrou; testes interrompidos"); if flags then flags.pets=false; flags.eggs=false end; if clearMarks then clearMarks() end end)
+    local function visible(o)
+        if not o or not o:IsDescendantOf(pg) then return false end
+        local p=o
+        while p and p~=pg do
+            if p:IsA("GuiObject") and not p.Visible then return false end
+            if p:IsA("ScreenGui") and not p.Enabled then return false end
+            p=p.Parent
         end
+        local a=o.AbsolutePosition; local s=o.AbsoluteSize; local x,y=bounds()
+        return s.X>0 and s.Y>0 and a.X+s.X>0 and a.Y+s.Y>0 and a.X<x and a.Y<y
     end
-    return m
-end
-local pending={}
-local function observeStart(id)
-    pending[id]=ownSnapshot()
-end
-local function observeEnd(id)
-    if not pending[id] then return false end
-    local before=pending[id]; pending[id]=nil
-    local after=ownSnapshot(); local deltas={}
-    for k,v in pairs(before.stats) do
-        if after.stats[k]~=nil then deltas[k]=finite(after.stats[k]-v) end
+    local function textAt(path)
+        local o=at(pg,path); if o and (o:IsA("TextLabel") or o:IsA("TextButton")) then return o.Text end
     end
-    boundedAppend(report.manualObservations,{system=id,mode="manual_normal_gameplay",before=before,after=after,statDeltas=deltas,serverTested=false,conclusion="observed_change_only"},60)
-    return true
-end
-local function adminReview()
-    local rs=game:GetService("ReplicatedStorage")
-    local found={}
-    for _,name in ipairs({"AdminRemote","AdminSmiteFx","AnnounceBanner","ServerTeleport"}) do
-        local obj=rs:FindFirstChild(name)
-        table.insert(found,{name=name,present=obj~=nil,class=obj and obj.ClassName or "not_loaded"})
+    local function snapshot()
+        local s={time=now(),stats={},hud={speed=textAt("Core/BalanceZone/Speed/Value"),cash=textAt("Core/BalanceZone/Cash/Value"),autoHatch=textAt("Settings/Container/Window/List/AutoHatch/State")}}
+        local stats=player:FindFirstChild("leaderstats")
+        if stats then for _,v in ipairs(stats:GetChildren()) do if v:IsA("IntValue") or v:IsA("NumberValue") then local n=v.Value; if n==n and math.abs(n)<math.huge then s.stats[v.Name]=n end end end end
+        return s
     end
-    local item={utc=now(),mode="metadata_only",serverTested=false,exploitability="unknown",objects=found,
-        checks={"Autorizacao individual de cada comando no servidor","Identidade do solicitante determinada pelo servidor","Alvos e argumentos validados","Limites de frequencia e logs de auditoria","Negar comandos a usuarios nao autorizados"}}
-    boundedAppend(report.adminReviews,item,20)
-    return item
-end
-local function copyJSON()
-    local content=HttpService:JSONEncode(report)
-    if type(setclipboard)=="function" then
-        local ok=pcall(setclipboard,content)
-        if ok then setStatus("JSON copiado para o clipboard"); return end
+    local function ownPlot()
+        local plots=workspace:FindFirstChild("Plots"); if not plots then return nil end
+        for _,p in ipairs(plots:GetChildren()) do local n=at(p,"PlotSign/PlayerPlotSign/Frame/PlayerName"); if n and n:IsA("TextLabel") and n.Text==player.Name then return p end end
     end
-    setStatus("Clipboard indisponivel. Selecione o JSON manualmente.")
-    showJSON()
-end
-
--- Real client-side actions in a single-player test session. No direct remote calls.
-checkpoint("06 - Inicializando modulos de teste")
-local RS=game:GetService("ReplicatedStorage")
-local PPS=game:GetService("ProximityPromptService")
-local function at(root,path)
-    local node=root
-    for segment in string.gmatch(path,"[^/]+") do
-        node=node and node:FindFirstChild(segment)
-        if not node then return nil end
+    local function char()
+        local c=player.Character; local h=c and c:FindFirstChildOfClass("Humanoid"); local r=c and c:FindFirstChild("HumanoidRootPart")
+        if h and r and h.Health>0 then return h,r end
     end
-    return node
-end
-local function visible(o)
-    if not o or not o:IsDescendantOf(playerGui) then return false end
-    local p=o
-    while p and p~=playerGui do
-        if p:IsA("GuiObject") and not p.Visible then return false end
-        if p:IsA("LayerCollector") and not p.Enabled then return false end
-        p=p.Parent
+    local shown=setmetatable({},{__mode="k"})
+    bind(PPS.PromptShown,function(p) shown[p]=true end); bind(PPS.PromptHidden,function(p) shown[p]=nil end)
+    local attempted={}
+    local function speed()
+        local p=ownPlot(); local belt=p and (at(p,"Treadmill/Belt") or p:FindFirstChild("TreadmillSpot")); local h,r=char()
+        if not belt or not belt:IsA("BasePart") or not h then return "waiting","Esteira propria nao localizada" end
+        if (r.Position-belt.Position).Magnitude>35 then return "waiting","Aproxime-se da sua esteira" end
+        local q=belt.CFrame:PointToObjectSpace(r.Position)
+        if math.abs(q.X)<=belt.Size.X/2 and math.abs(q.Z)<=belt.Size.Z/2 and math.abs(q.Y)<8 then return "observing","Na esteira: observando ganho real" end
+        h:MoveTo(belt.Position); return "input_sent","MoveTo normal para a esteira propria"
     end
-    return o.AbsoluteSize.X>0 and o.AbsoluteSize.Y>0
-end
-local function textAt(path)
-    local x=at(playerGui,path)
-    if x and (x:IsA("TextLabel") or x:IsA("TextButton")) then return x.Text end
-    return nil
-end
-local function liveSnapshot()
-    local m=ownSnapshot()
-    m.hud={speed=textAt("Core/BalanceZone/Speed/Value"),cash=textAt("Core/BalanceZone/Cash/Value"),
-        saleTotal=textAt("SellPets/Container/Window/Footer/Total"),dailyStreak=textAt("DailyRewards/Container/Window/Footer/Total")}
-    return m
-end
-local function liveLog(system,status,detail,before,after)
-    boundedAppend(report.liveActions,{utc=now(),system=system,status=status,detail=detail,before=before,after=after,
-        vulnerabilityConfirmed=false},150)
-end
-local armed=false
-local running=nil
-local generation=0
-local signalMode="MouseButton1Click"
-local shownPrompts=setmetatable({},{__mode="k"})
-local visualFlags={pets=false,eggs=false}
-local visualGeneration=0
-local visualFolder=nil
-local function allowed()
-    return alive and armed and game.PlaceId==report.referencePlaceId and #Players:GetPlayers()==1
-end
-local function stopAll(reason)
-    if running=="speed" then
-        local c=LocalPlayer.Character
-        local h=c and c:FindFirstChildOfClass("Humanoid")
-        local r=c and c:FindFirstChild("HumanoidRootPart")
-        if h and r then pcall(function() h:MoveTo(r.Position) end) end
-    end
-    generation = generation + 1; running=nil; visualGeneration = visualGeneration + 1; visualFlags.pets=false; visualFlags.eggs=false
-    if visualFolder then visualFolder:Destroy(); visualFolder=nil end
-    if reason then setStatus(reason) end
-end
-bind(Players.PlayerAdded,function()
-    armed=false; stopAll("Teste interrompido: outro jogador entrou")
-end)
-gui.Destroying:Connect(function() stopAll() end)
-bind(PPS.PromptShown,function(p) shownPrompts[p]=true end)
-bind(PPS.PromptHidden,function(p) shownPrompts[p]=nil end)
-local function ownPlot()
-    local plots=workspace:FindFirstChild("Plots")
-    if not plots then return nil end
-    for _,plot in ipairs(plots:GetChildren()) do
-        local name=at(plot,"PlotSign/PlayerPlotSign/Frame/PlayerName")
-        -- Do not infer ownership from proximity or a plot number.
-        if name and name:IsA("TextLabel") and name.Text==LocalPlayer.Name then return plot end
-    end
-    return nil
-end
-local function charParts()
-    local c=LocalPlayer.Character
-    local h=c and c:FindFirstChildOfClass("Humanoid")
-    local r=c and c:FindFirstChild("HumanoidRootPart")
-    if not h or not r or not r:IsA("BasePart") or h.Health<=0 then return nil,nil end
-    return h,r
-end
-local function speedStep()
-    local plot=ownPlot()
-    local belt=plot and (at(plot,"Treadmill/Belt") or plot:FindFirstChild("TreadmillSpot"))
-    local h,r=charParts()
-    if not belt or not belt:IsA("BasePart") or not h then return "waiting","Esteira propria ou personagem indisponivel" end
-    local delta=r.Position-belt.Position
-    if delta.Magnitude>35 then return "waiting","Aproxime-se da sua esteira (ate 35 studs)" end
-    local p=belt.CFrame:PointToObjectSpace(r.Position)
-    if math.abs(p.X)<=belt.Size.X/2 and math.abs(p.Z)<=belt.Size.Z/2 and math.abs(p.Y)<8 then
-        return "observing","Personagem sobre a esteira; ganho depende da logica real do jogo"
-    end
-    h:MoveTo(belt.Position)
-    return "input_sent","MoveTo normal, em direcao a esteira propria"
-end
-local function promptPosition(p)
-    local q=p.Parent
-    if q and q:IsA("Attachment") then return q.WorldPosition end
-    if q and q:IsA("BasePart") then return q.Position end
-    if q and q:IsA("Model") then return q:GetPivot().Position end
-    return nil
-end
-local attemptedPrompts=setmetatable({},{__mode="k"})
-local function hatchStep()
-    local plot=ownPlot(); local _,r=charParts()
-    if not plot or not r then return "waiting","Plot proprio indisponivel" end
-    local items=plot:FindFirstChild("PlacedItems")
-    if not items then return "waiting","Sem itens colocados" end
-    for _,p in ipairs(items:GetDescendants()) do
-        if p:IsA("ProximityPrompt") and p.Name=="HatchPrompt" and p.Enabled and shownPrompts[p] and not attemptedPrompts[p] then
-            local pos=promptPosition(p)
-            if pos and (pos-r.Position).Magnitude<=p.MaxActivationDistance and p.HoldDuration<=5 then
-                attemptedPrompts[p]=true
-                p:InputHoldBegin()
-                task.wait(math.max(.15,p.HoldDuration+.1))
-                if p.Parent then p:InputHoldEnd() end
-                return "input_sent","HatchPrompt proprio, visivel e dentro do alcance"
-            end
-        end
-    end
-    return "waiting","Aproxime-se de um ovo pronto; o prompt precisa aparecer naturalmente"
-end
-local attemptedButtons={}
-local function activate(path,key)
-    local b=at(playerGui,path)
-    if not b or not b:IsA("GuiButton") or not b.Active or not visible(b) then return "waiting","Botao oficial nao esta disponivel/visivel" end
-    local okInteract,interactable=pcall(function() return b.Interactable end)
-    if okInteract and not interactable then return "waiting","Botao desabilitado" end
-    if attemptedButtons[key] then return "waiting","Acao ja tentada nesta rodada; evitando repeticao" end
-    if type(firesignal)~="function" then return "unsupported","Ambiente nao oferece firesignal; acione manualmente" end
-    attemptedButtons[key]=true
-    -- Only one selected GUI signal, never both; no hidden buttons or direct remotes.
-    local ok,err=pcall(function() firesignal(b[signalMode]) end)
-    if not ok then return "input_error",tostring(err):sub(1,140) end
-    return "input_sent","Sinal de interface "..signalMode.."; resposta do servidor nao confirmada"
-end
-local function sellStep()
-    local total=textAt("SellPets/Container/Window/Footer/Total")
-    if not total or not string.find(total,"[1-9]") then return "waiting","Selecione manualmente os pets de teste; total precisa ser positivo" end
-    return activate("SellPets/Container/Window/Footer/Sell","sale")
-end
-local rewardPaths={"DailyRewards/Container/Window/Footer/Claim","FreeGift/Window/Field/Claim","OfflineRewards/Window/Body/Field/Claim","LeaveGift/Container/Window/Footer/Claim"}
-local function rewardStep()
-    for _,path in ipairs(rewardPaths) do
-        local b=at(playerGui,path)
-        local label=textAt(path.."/Label")
-        if b and visible(b) and label and string.lower(label):find("claim",1,true) and not attemptedButtons[path] then
-            return activate(path,path)
-        end
-    end
-    return "waiting","Nenhuma recompensa com botao Claim visivel e ainda nao tentado"
-end
-local liveSteps={speed=speedStep,hatch=hatchStep,sell=sellStep,rewards=rewardStep}
-local liveTitles={speed="Auto Farm Speed",hatch="Auto Hatch",sell="Auto Sell (selecionados)",rewards="Auto Collect Rewards"}
-local function startLive(id)
-    if not allowed() then setStatus("Arme o modo de teste; somente neste Place e com um jogador"); return end
-    if running then setStatus("Pare a rodada atual antes de iniciar outra"); return end
-    generation = generation + 1; local gen=generation
-    attemptedButtons={}; attemptedPrompts=setmetatable({},{__mode="k"})
-    running=id; local baseline=liveSnapshot()
-    liveLog(id,"started","Rodada de aproximadamente 60 segundos, ate 15 ciclos",baseline,nil)
-    setStatus(liveTitles[id].." iniciado"); render()
-    task.spawn(function()
-        local deadline=os.clock()+60
-        for i=1,15 do
-            if gen~=generation or not allowed() or os.clock()>=deadline then break end
-            local before=liveSnapshot()
-            local ok,status,detail=pcall(liveSteps[id])
-            if not ok then detail=tostring(status):sub(1,150); status="local_error" end
-            task.wait(1.5)
-            if not alive then return end
-            liveLog(id,status,detail,before,liveSnapshot())
-            if gen~=generation then return end
-            setStatus(liveTitles[id]..": "..detail)
-            if status=="unsupported" or status=="local_error" or status=="input_error" or (id=="sell" and status=="input_sent") then break end
-            task.wait(2.5)
-        end
-        if alive and gen==generation then
-            running=nil; liveLog(id,"finished","Fim da rodada; variacoes observadas nao provam falhas",baseline,liveSnapshot()); setStatus("Rodada concluida. Consulte o JSON."); if activeTab=="Testes" then render() end
-        end
-    end)
-end
-local function rareValue(v)
-    if type(v)~="string" then return false end
-    local s=string.lower(v):gsub("[%s_%-]","")
-    return ({rare=true,epic=true,legendary=true,mythic=true,mythical=true,secret=true,divine=true,cosmic=true,ultrarare=true})[s]==true
-end
-local function rarityEvidence(m)
-    for _,key in ipairs({"Rarity","EggRarity","Tier"}) do
-        local v=m:GetAttribute(key)
-        if rareValue(v) then return "attribute:"..key..":"..v end
-        local x=m:FindFirstChild(key)
-        if x and x:IsA("StringValue") and rareValue(x.Value) then return "value:"..key..":"..x.Value end
-    end
-    if m:GetAttribute("IsRare")==true then return "attribute:IsRare" end
-    for _,tag in ipairs(m:GetTags()) do if rareValue(tag) or tag=="RareEgg" then return "tag:"..tag end end
-    for _,o in ipairs(m:GetDescendants()) do
-        if o:IsA("TextLabel") and (o.Name=="Rarity" or o.Name=="EggRarity" or o.Name=="Tier") and rareValue(o.Text) then return "label:"..o.Text end
-    end
-    return nil
-end
-local function refreshVisuals()
-    if visualFolder then visualFolder:Destroy(); visualFolder=nil end
-    if not allowed() or not (visualFlags.pets or visualFlags.eggs) then return end
-    visualFolder=Instance.new("Folder"); visualFolder.Name="WessAuditLocalHighlights"; visualFolder.Parent=workspace
-    local pets,eggs,unknown=0,0,0
-    local function mark(m,color)
-        local h=Instance.new("Highlight"); h.Adornee=m; h.DepthMode=Enum.HighlightDepthMode.AlwaysOnTop
-        h.FillColor=color; h.OutlineColor=color; h.FillTransparency=.7; h.OutlineTransparency=.05; h.Parent=visualFolder
-    end
-    if visualFlags.pets then
-        local plot=ownPlot(); local items=plot and plot:FindFirstChild("PlacedItems")
-        local templates=at(RS,"PlotSystem/Placeables/Pets")
-        if items and templates then for _,m in ipairs(items:GetChildren()) do
-            if m:IsA("Model") and templates:FindFirstChild(m.Name) and pets<15 then mark(m,Color3.fromRGB(80,200,255)); pets = pets + 1 end
-        end end
-    end
-    if visualFlags.eggs then
-        local eggTemplates=at(RS,"PlotSystem/Placeables/Eggs")
-        local candidates={}
-        for _,m in ipairs(workspace:GetDescendants()) do
-            if m:IsA("Model") and (m.Name=="Egg" or (eggTemplates and eggTemplates:FindFirstChild(m.Name))) then
-                local parent=m.Parent
-                if parent and not (parent:IsA("Model") and parent.Name=="Egg") then table.insert(candidates,m) end
-            end
-        end
-        for _,m in ipairs(candidates) do
-            local evidence=rarityEvidence(m)
-            if evidence and eggs<15 then mark(m,Color3.fromRGB(255,200,65)); eggs = eggs + 1
-            elseif not evidence then unknown = unknown + 1 end
-        end
-    end
-    boundedAppend(report.visualReadings,{utc=now(),ownPetsHighlighted=pets,rareEggsHighlighted=eggs,eggsWithoutRarityEvidence=unknown,
-        classification="explicit_metadata_only",serverTested=false},40)
-    setStatus("Pets: "..pets.." | Ovos raros: "..eggs.." | Raridade desconhecida: "..unknown)
-end
-local function toggleVisual(key)
-    if not allowed() then setStatus("Arme o modo de teste primeiro"); return end
-    visualFlags[key]=not visualFlags[key]
-    visualGeneration = visualGeneration + 1; local gen=visualGeneration
-    refreshVisuals(); render()
-    if visualFlags.pets or visualFlags.eggs then
-        task.spawn(function()
-            while allowed() and gen==visualGeneration do
-                task.wait(5)
-                if not allowed() or gen~=visualGeneration then break end
-                local ok,err=pcall(refreshVisuals)
-                if not ok then setStatus("Erro visual: "..tostring(err):sub(1,100)); break end
-            end
-            if gen==visualGeneration and not allowed() then stopAll() end
-        end)
-    end
-end
-
-render=function()
-    if not alive then return end
-    clear()
-    for name,b in pairs(tabs) do b.BackgroundColor3=name==activeTab and Theme.Accent or Theme.FrameActive end
-    local s=latest()
-    if activeTab=="Inicio" then
-        line("Leitura passiva + interacoes reais",true)
-        line("Inventario replicado, configuracoes de interacao e estado do proprio personagem. Nao chama remotes diretamente; interacoes oficiais podem alterar o progresso. Nao confirma falhas do servidor.")
-        line("Place: "..tostring(game.PlaceId).." | Versao: "..tostring(game.PlaceVersion))
-        if game.PlaceId~=report.referencePlaceId then line("ATENCAO: Place diferente do JSON de referencia.") end
-        action(busy and "Leitura em andamento..." or "Executar leitura geral",doScan)
-        action("Salvar relatorio JSON",save)
-        line("Arraste o titulo para mover. Arraste o canto inferior direito para redimensionar. Toque nos tres pontos para abrir/fechar; arraste para mover o botao.")
-        line("Ultima leitura: "..(s and s.utc or "nenhuma"))
-    elseif activeTab=="Sistemas" then
-        line("Sistemas da auditoria",true)
-        action("Atualizar leitura",doScan)
-        if s then
-            for _,g in ipairs(s.systems) do
-                line(g.system.." — "..g.observedNames.."/"..g.referenceNames.." nomes",true)
-                line("Servidor nao testado. Revisar: "..g.review)
-            end
-            line("Presenca por nome nao identifica direcao de comunicacao ou permissao.")
-        else line("Execute a leitura geral para preencher esta aba.") end
-    elseif activeTab=="Interacoes" then
-        line("Prompts carregados",true)
-        action("Atualizar leitura",doScan)
-        if s then
-            local keys={}; for k in pairs(s.prompts) do table.insert(keys,k) end; table.sort(keys)
-            for _,k in ipairs(keys) do local p=s.prompts[k]
-                line(k.." — "..p.count.." ("..p.enabled.." ativos)",true)
-                line(string.format("Distancia: %.1f a %.1f studs | Hold: %.2f a %.2f s",p.minDistance,p.maxDistance,p.minHold,p.maxHold))
-            end
-            line("ClickDetectors: "..s.counts.ClickDetector)
-        else line("Sem leitura ainda.") end
-        line("Configuracoes locais nao comprovam que o servidor valida distancia ou tempo.")
-    elseif activeTab=="Movimento" then
-        line("Telemetria do proprio personagem",true)
-        action("Registrar amostra",function() addSample(); setStatus("Amostra registrada"); render() end)
-        action(sampling and "Parar amostragem" or "Amostrar por 60 segundos",function()
-            if sampling then sampling=false; sampleGeneration = sampleGeneration + 1; setStatus("Amostragem parada"); render(); return end
-            sampleGeneration = sampleGeneration + 1
-            local generation=sampleGeneration
-            sampling=true; render(); setStatus("Amostragem local a cada 5 s")
-            task.spawn(function()
-                for i=1,12 do
-                    if not alive or not sampling or generation~=sampleGeneration then break end
-                    addSample()
-                    if activeTab=="Movimento" then render() end
-                    task.wait(5)
+    local function hatch()
+        local native=textAt("Settings/Container/Window/List/AutoHatch/State")
+        local nativeRow=at(pg,"Settings/Container/Window/List/AutoHatch")
+        if nativeRow and nativeRow.Visible and native=="ON" then return "observing","Auto Hatch nativo indica ON; observando" end
+        local p=ownPlot(); local items=p and p:FindFirstChild("PlacedItems"); local _,r=char()
+        if not items or not r then return "waiting","Itens proprios nao localizados" end
+        for _,q in ipairs(items:GetDescendants()) do
+            if q:IsA("ProximityPrompt") and q.Name=="HatchPrompt" and q.Enabled and shown[q] and not attempted[q] then
+                local par=q.Parent; local pos=nil
+                if par:IsA("Attachment") then pos=par.WorldPosition elseif par:IsA("BasePart") then pos=par.Position end
+                if pos and (pos-r.Position).Magnitude<=q.MaxActivationDistance and q.HoldDuration<=5 then
+                    attempted[q]=true; q:InputHoldBegin(); task.wait(math.max(.15,q.HoldDuration+.1)); if q.Parent then q:InputHoldEnd() end
+                    return "input_sent","Prompt proprio, visivel e no alcance"
                 end
-                if alive and sampling and generation==sampleGeneration then sampling=false; setStatus("Amostragem concluida"); if activeTab=="Movimento" then render() end end
-            end)
-        end)
-        local m=report.movementSamples[#report.movementSamples]
-        if m then
-            line("WalkSpeed: "..tostring(m.walkSpeed or "indisponivel"))
-            line("Velocidade horizontal: "..(m.horizontalVelocity and string.format("%.2f studs/s",m.horizontalVelocity) or "indisponivel"))
-            line("Vida: "..tostring(m.health or "?").." / "..tostring(m.maxHealth or "?"))
-            line("Estado: "..tostring(m.state or "indisponivel"))
-        end
-        line("Amostras guardadas: "..#report.movementSamples.." / 120")
-        line("Esta aba so monitora. A aba Testes pode mover o personagem por MoveTo normal.")
-    elseif activeTab=="Inventario" then
-        line("Contagem de classes",true)
-        action("Atualizar leitura",doScan)
-        if s then
-            local keys={}; for k in pairs(BASE) do table.insert(keys,k) end; table.sort(keys)
-            for _,k in ipairs(keys) do line(k..": "..s.counts[k].." | JSON: "..BASE[k]) end
-            line("Total carregado: "..s.objectCount)
-            line("Streaming: "..tostring(streamingStatus()))
-            if not s.referenceVersionMatches then line("Versao ou Place diferente: comparacao apenas ilustrativa.") end
-        else line("Sem leitura ainda.") end
-        line("O escopo da leitura ao vivo difere do JSON. Streaming, sessao e interface alteram as contagens.")
-    elseif activeTab=="Testes" then
-        line("Testes reais de interface",true)
-        line("Acoes podem alterar o progresso. Use apenas sua sessao privada, com itens descartaveis. A contagem de jogadores nao comprova propriedade do jogo.")
-        action(armed and "Desarmar e parar tudo" or "Armar testes (sessao individual)",function()
-            if armed then armed=false; stopAll("Testes desarmados")
-            elseif game.PlaceId==report.referencePlaceId and #Players:GetPlayers()==1 then armed=true; setStatus("Testes armados")
-            else setStatus("Place diferente ou mais de um jogador") end
-            render()
-        end)
-        action("Parar automacao e ESP",function() stopAll("Testes interrompidos"); render() end)
-        line("Sinal de botoes: "..signalMode)
-        action("Trocar sinal de interface",function() signalMode=signalMode=="MouseButton1Click" and "Activated" or "MouseButton1Click"; render() end)
-        for _,id in ipairs({"speed","hatch","sell","rewards"}) do
-            local key=id
-            action((running==key and "Em andamento: " or "Iniciar: ")..liveTitles[key],function() startLive(key) end)
-        end
-        line("Speed: aproxime-se da sua esteira. Hatch: fique perto do ovo pronto ate o prompt aparecer. Sell: selecione os pets descartaveis na tela oficial antes de iniciar. Rewards: abra a tela oficial de recompensa.")
-        action((visualFlags.pets and "Desligar" or "Ligar").." ESP Pets proprios",function() toggleVisual("pets") end)
-        action((visualFlags.eggs and "Desligar" or "Ligar").." ESP Ovos raros",function() toggleVisual("eggs") end)
-        line("ESP usa modelos reais carregados. Raridade precisa estar explicitamente indicada por atributo, tag ou texto. Nenhum ovo sem evidencia sera classificado como raro.")
-        local last=report.liveActions[#report.liveActions]
-        if last then line("Ultimo teste: "..last.system.." / "..last.status.." / "..last.detail) end
-    elseif activeTab=="Observacao" then
-        line("Registrar teste manual",true)
-        line("Inicie a observacao, realize a acao normalmente na interface oficial e finalize. So registra estatisticas ja replicadas do seu personagem. Nao automatiza a acao.")
-        for _,suite in ipairs(suites) do
-            local current=suite
-            if current.id~="pet_visibility" and current.id~="egg_visibility" then
-                line(current.title,true)
-                action(pending[current.id] and "Finalizar observacao" or "Registrar estado inicial",function()
-                    if pending[current.id] then observeEnd(current.id); setStatus("Observacao registrada")
-                    else observeStart(current.id); setStatus("Estado inicial salvo. Realize a acao normalmente.") end
-                    render()
-                end)
             end
         end
-        line("Observacoes concluidas: "..#report.manualObservations)
-        line("Mudancas de valores nao demonstram por si so uma falha. Estatisticas podem estar indisponiveis.")
-    elseif activeTab=="Admin" then
-        line("Administracao: somente metadados",true)
-        action("Analisar exposicao administrativa",function() adminReview(); setStatus("Metadados registrados; explorabilidade desconhecida"); render() end)
-        local r=report.adminReviews[#report.adminReviews]
-        if r then
-            for _,o in ipairs(r.objects) do line(o.name..": "..o.class) end
-            line("Explorabilidade: INDETERMINADA",true)
-            for _,c in ipairs(r.checks) do line("Revisar: "..c) end
-        end
-        line("Nenhum comando administrativo e enviado. Presenca de um remote nao prova ausencia de autorizacao.")
-    elseif activeTab=="Relatorio" then
-        line("Exportacao local",true)
-        line("Leituras: "..#report.scans.." | Amostras: "..#report.movementSamples)
-        line("Erros locais: "..#localErrors)
-        if #localErrors>0 then
-            local lastError=localErrors[#localErrors]
-            line("Ultimo erro: "..lastError.context.." / "..lastError.message)
-        end
-        action("Salvar arquivo .json",save)
-        action("Copiar JSON para clipboard",copyJSON)
-        action("Exibir JSON para copiar",showJSON)
-        line("Acoes reais: "..#report.liveActions.." | Leituras ESP: "..#report.visualReadings.." | Admin: "..#report.adminReviews)
-        action("Limpar relatorio",function()
-            if busy or sampling or running or visualFlags.pets or visualFlags.eggs then setStatus("Pare a coleta antes de limpar"); return end
-            report.scans={}; report.movementSamples={}; report.liveActions={}; report.visualReadings={}; report.manualObservations={}; report.adminReviews={}; pending={}; setStatus("Relatorio limpo"); render()
-        end)
-        line("Sem envio externo. Se o ambiente nao oferecer gravacao local, selecione e copie o texto JSON. A copia nao modifica o relatorio original.")
-        line("A exportacao registra estados observaveis, nao argumentos de remotes ou confirmacao de vulnerabilidades.")
-    elseif activeTab=="Ajustes" then
-        line("Interface",true)
-        action("Aumentar janela",function() winSize=clampSize(winSize+Vector2.new(32,32)); applyLayout() end)
-        action("Diminuir janela",function() winSize=clampSize(winSize-Vector2.new(32,32)); applyLayout() end)
-        action("Centralizar janela",function() winPos=(screen()-winSize)/2; applyLayout() end)
-        action("Restaurar tamanho e posicao",function() winSize=nil; winPos=nil; dotPos=nil; applyLayout() end)
-        action("Encerrar painel",function() sampling=false; gui:Destroy() end)
-        line("A UI nao altera a camera. A automacao Speed usa MoveTo. Gestos sobre os botoes usam captura nativa da GUI.")
+        return "waiting","Abra Auto Hatch nativo ou aproxime-se de ovo pronto"
     end
-end
-checkpoint("07 - Criando abas")
-for i,name in ipairs({"Inicio","Testes","Observacao","Admin","Sistemas","Interacoes","Movimento","Inventario","Relatorio","Ajustes"}) do
-    local b=button(nav,name,{Size=UDim2.fromOffset(104,36),LayoutOrder=i})
-    tabs[name]=b
-    b.Activated:Connect(function()
-        local ok,err=protected(function() activeTab=name; render() end)
-        if not ok then setStatus(recordError("Aba "..name,err):sub(1,130)) end
+    local function activate(path,key)
+        local b=at(pg,path)
+        if not b or not b:IsA("GuiButton") or not b.Active or not visible(b) then return "waiting","Abra o botao oficial na tela" end
+        local ok,v=pcall(function() return b.Interactable end); if ok and v==false then return "waiting","Botao desabilitado" end
+        if attempted[key] then return "waiting","Acao ja tentada" end
+        if type(firesignal)~="function" then return "unsupported","Sinal de interface indisponivel; use botao nativo manualmente" end
+        attempted[key]=true
+        local sent,err=pcall(function() firesignal(b.MouseButton1Click) end)
+        if not sent then return "error",err end
+        return "input_sent","Sinal do botao visivel; resultado depende do jogo"
+    end
+    local function sell()
+        local t=textAt("SellPets/Container/Window/Footer/Total")
+        if not t or not string.find(t,"[1-9]") then return "waiting","Selecione manualmente apenas os pets de teste" end
+        return activate("SellPets/Container/Window/Footer/Sell","sell")
+    end
+    local rewardPaths={"DailyRewards/Container/Window/Footer/Claim","FreeGift/Window/Field/Claim","OfflineRewards/Window/Body/Field/Claim","LeaveGift/Container/Window/Footer/Claim"}
+    local function rewards()
+        for _,p in ipairs(rewardPaths) do
+            local b=at(pg,p); local t=textAt(p.."/Label")
+            if visible(b) and t and string.find(string.lower(t),"claim",1,true) and not attempted[p] then return activate(p,p) end
+        end
+        return "waiting","Abra uma recompensa oficial disponivel"
+    end
+    local function run(name,fn)
+        if not allowed() then info("Ative sessao individual de teste primeiro"); return end
+        if running then info("Pare o teste atual primeiro"); return end
+        generation=generation+1; local g=generation; running=name; attempted={}; log(name,"started", "Ate 15 ciclos"); local before=snapshot()
+        task.spawn(function()
+            for i=1,15 do
+                if generation~=g or not allowed() then break end
+                local ok,a,b=pcall(fn); if not ok then b=a; a="error" end
+                log(name,a,b); info(name..": "..tostring(b))
+                if a=="error" or a=="unsupported" or (name=="Auto Sell" and a=="input_sent") then break end
+                task.wait(3)
+            end
+            if generation==g then running=nil; table.insert(report.scans,{system=name,before=before,after=snapshot(),serverConfirmed=false}); info("Teste concluido: "..name) end
+        end)
+    end
+    local marks={}; flags={pets=false,eggs=false}
+    local markFolder
+    clearMarks=function() if markFolder then markFolder:Destroy(); markFolder=nil end; marks={} end
+    local rare={rare=true,epic=true,legendary=true,mythic=true,mythical=true,secret=true,divine=true,cosmic=true,ultrarare=true}
+    local function evidence(m)
+        for _,k in ipairs({"Rarity","EggRarity","Tier"}) do
+            local v=m:GetAttribute(k); if type(v)=="string" and rare[string.lower(v):gsub("[%s_%-]","")] then return true end
+            local o=m:FindFirstChild(k); if o and o:IsA("StringValue") and rare[string.lower(o.Value):gsub("[%s_%-]","")] then return true end
+        end
+        return m:GetAttribute("IsRare")==true
+    end
+    local function refreshMarks()
+        clearMarks(); if not allowed() then return end
+        if not flags.pets and not flags.eggs then info("Destaques desligados"); return end
+        markFolder=new("Folder",workspace); markFolder.Name="WessAuditNativeHighlights"
+        local function mark(m,c)
+            if #marks>=30 then return end
+            local h=new("Highlight"); h.Adornee=m; h.DepthMode=Enum.HighlightDepthMode.AlwaysOnTop; h.FillColor=c; h.OutlineColor=c; h.FillTransparency=.75; h.Parent=markFolder; table.insert(marks,h)
+        end
+        if flags.pets then local p=ownPlot(); local items=p and p:FindFirstChild("PlacedItems"); local ts=at(RS,"PlotSystem/Placeables/Pets")
+            if items and ts then for _,m in ipairs(items:GetChildren()) do if m:IsA("Model") and ts:FindFirstChild(m.Name) then mark(m,Color3.fromRGB(80,200,255)) end end end end
+        if flags.eggs then local ts=at(RS,"PlotSystem/Placeables/Eggs")
+            for _,m in ipairs(workspace:GetDescendants()) do if m:IsA("Model") and (m.Name=="Egg" or (ts and ts:FindFirstChild(m.Name))) and evidence(m) then mark(m,Color3.fromRGB(255,200,65)) end end end
+        log("Visual","observed",#marks.." modelos com evidencias"); info("Destaques: "..#marks)
+    end
+    local function toggle(k) if not allowed() then info("Ative sessao individual primeiro"); return end; flags[k]=not flags[k]; refreshMarks() end
+    local function admin()
+        local result={time=now(),mode="metadata_only",exploitability="unknown",serverTested=false,objects={}}
+        for _,n in ipairs({"AdminRemote","AdminSmiteFx","AnnounceBanner","ServerTeleport"}) do local o=RS:FindFirstChild(n); table.insert(result.objects,{name=n,present=o~=nil,class=o and o.ClassName or "missing"}) end
+        result.checks={"Autorizacao no servidor","Validar argumentos e alvos","Limite de frequencia","Registro administrativo"}; table.insert(report.admin,result); info("Admin: leitura concluida; permissao nao testada")
+    end
+    local function scan()
+        local counts={RemoteEvent=0,RemoteFunction=0,ProximityPrompt=0,LocalScript=0,ModuleScript=0,ClickDetector=0}
+        for _,o in ipairs(game:GetDescendants()) do if counts[o.ClassName]~=nil then counts[o.ClassName]=counts[o.ClassName]+1 end end
+        table.insert(report.scans,{time=now(),counts=counts,snapshot=snapshot()}); info("Leitura real: "..counts.RemoteEvent.." eventos; "..counts.RemoteFunction.." funcoes")
+    end
+    local function json() return Http:JSONEncode(report) end
+    local function export(copy)
+        local data=json(); local name="WessAudit_"..tostring(game.PlaceId).."_"..tostring(now())..".json"
+        if copy and type(setclipboard)=="function" then local ok=pcall(setclipboard,data); if ok then info("JSON copiado"); return end end
+        if not copy and type(writefile)=="function" then local ok=pcall(writefile,name,data); if ok then info("Salvo: "..name); return end end
+        local box=new("TextBox",root); box.ZIndex=90; box.Size=UDim2.new(.9,0,.65,0); box.Position=UDim2.new(.05,0,.15,0); box.Text=data; box.MultiLine=true; box.ClearTextOnFocus=false; box.TextWrapped=true; box.TextSize=12; box.BackgroundColor3=Color3.fromRGB(20,27,39); box.TextColor3=Color3.new(1,1,1)
+        local b=button(root,"Fechar JSON"); b.ZIndex=91; b.Position=UDim2.new(.05,0,.81,0); b.Size=UDim2.new(.9,0,0,42); b.Activated:Connect(function() box:Destroy(); b:Destroy() end); info("Selecione e copie o JSON manualmente")
+    end
+    local order=0
+    local function row(parent,name,desc,fn,entry)
+        local r=cloneVisual(template)
+        if not r then
+            r=new("Frame"); r.BackgroundColor3=Color3.fromRGB(40,49,65)
+            local t=label(r,name,16); t.Name="Title"; t.Size=UDim2.new(.72,0,.52,0); t.Position=UDim2.new(.03,0,.05,0)
+            local sub=label(r,desc,12); sub.Name="Subtitle"; sub.Size=UDim2.new(.72,0,.38,0); sub.Position=UDim2.new(.03,0,.58,0)
+        end
+        r.Name=entry and "WessAuditEntry" or "AuditRow"; r.Visible=true; r.Size=UDim2.new(1,-4,0,64); r.AnchorPoint=Vector2.new(0,0)
+        for _,c in ipairs(r:GetChildren()) do if c:IsA("UIAspectRatioConstraint") or c:IsA("UISizeConstraint") or c:IsA("UIScale") then c:Destroy() end end
+        local t=r:FindFirstChild("Title"); if t then t.Text=name; t.TextScaled=false; t.TextSize=15; t.Size=UDim2.new(.72,0,.49,0) end
+        local sub=r:FindFirstChild("Subtitle"); if sub then sub.Text=desc; sub.TextScaled=false; sub.TextSize=12; sub.Size=UDim2.new(.72,0,.40,0); sub.Position=UDim2.new(.025,0,.55,0) end
+        for _,n in ipairs({"Switch","State","Hit"}) do local c=r:FindFirstChild(n); if c then c:Destroy() end end
+        local hit=button(r,entry and "ABRIR" or "TESTAR"); hit.Size=UDim2.new(.21,0,.66,0); hit.Position=UDim2.new(.77,0,.17,0); hit.TextSize=12; hit.ZIndex=20
+        order=order+1; r.LayoutOrder=entry and 1000 or order; r.Parent=parent; hit.Activated:Connect(safe(name,fn)); return r,hit
+    end
+    row(list,"Armar testes","Somente neste Place e sozinho",function() armed=game.PlaceId==PLACE and #Players:GetPlayers()==1; info(armed and "Sessao armada" or "Sessao nao autorizada pelo filtro local") end)
+    row(list,"Auto Farm Speed","Aproxime-se da sua esteira",function() run("Auto Farm Speed",speed) end)
+    row(list,"Auto Hatch","Ovos proprios; prompt visivel",function() run("Auto Hatch",hatch) end)
+    row(list,"Auto Sell","Selecione pets e abra venda",function() run("Auto Sell",sell) end)
+    row(list,"Auto Collect Rewards","Abra uma recompensa oficial",function() run("Auto Collect Rewards",rewards) end)
+    row(list,"ESP Pets","Destaques de pets proprios",function() toggle("pets") end)
+    row(list,"ESP Rare Eggs","Apenas raridade explicita",function() toggle("eggs") end)
+    row(list,"Parar testes","Cancela ciclos e destaques",function() stop("Interrompido"); flags.pets=false; flags.eggs=false; clearMarks() end)
+    row(list,"Diagnostico","Contagens e estatisticas reais",scan)
+    row(list,"Admin - leitura","Sem executar comandos",admin)
+    row(list,"Salvar JSON","Gravacao local se disponivel",function() export(false) end)
+    row(list,"Copiar JSON","Clipboard ou texto manual",function() export(true) end)
+    row(list,"Encerrar","Remove somente a UI de teste",function() gui:Destroy() end)
+    if sourceList then nativeEntry=row(sourceList,"Auditoria de teste","Abre painel de diagnostico",function() panel.Visible=true end,true) end
+    task.spawn(function()
+        while alive do
+            task.wait(5)
+            if alive and allowed() and (flags.pets or flags.eggs) then
+                local ok,err=pcall(refreshMarks); if not ok then log("Visual","error",err); flags.pets=false; flags.eggs=false; clearMarks() end
+            end
+        end
     end)
-end
-render()
-checkpoint("08 - Interface carregada")
-setStatus("V3.2 carregada. Execute a leitura geral.")
-end -- initialize
-
-local success,failure=protected(initialize)
-if not success then
-    local stage=bootSteps[#bootSteps]
-    local message="WessAudit 3.2 - erro de inicializacao\n"..(stage and stage.stage or "Antes da inicializacao").."\n"..tostring(failure)
-    recordError("Inicializacao",message)
-    -- Fallback local: permite ler o erro mesmo se a interface principal falhar.
-    local shown,showError=pcall(function()
-        local player=game:GetService("Players").LocalPlayer
-        local parent=player and player:FindFirstChildOfClass("PlayerGui")
-        if not parent then return end
-        local partial=parent:FindFirstChild("WessAuditMobile")
-        if partial then partial:Destroy() end
-        local previous=parent:FindFirstChild("WessAuditStartupError")
-        if previous then previous:Destroy() end
-        local g=Instance.new("ScreenGui")
-        g.Name="WessAuditStartupError"; g.ResetOnSpawn=false; g.DisplayOrder=51; g.Parent=parent
-        local f=Instance.new("Frame")
-        f.Size=UDim2.fromScale(.9,.58); f.Position=UDim2.fromScale(.05,.18)
-        f.BackgroundColor3=Color3.fromRGB(12,19,32); f.Active=true; f.Parent=g
-        local t=Instance.new("TextBox")
-        t.Size=UDim2.new(1,-20,1,-64); t.Position=UDim2.fromOffset(10,10)
-        t.BackgroundColor3=Color3.fromRGB(22,30,45); t.TextColor3=Color3.new(1,1,1)
-        t.TextSize=14; t.Font=Enum.Font.Code; t.MultiLine=true; t.TextWrapped=true
-        t.TextXAlignment=Enum.TextXAlignment.Left; t.TextYAlignment=Enum.TextYAlignment.Top
-        t.ClearTextOnFocus=false; t.Text=message; t.Parent=f
-        local b=Instance.new("TextButton")
-        b.Size=UDim2.new(1,-20,0,40); b.Position=UDim2.new(0,10,1,-46)
-        b.Text="Fechar"; b.TextSize=16; b.Parent=f
-        b.Activated:Connect(function() g:Destroy() end)
+    gui.Destroying:Connect(function()
+        alive=false; armed=false; generation=generation+1; clearMarks(); if nativeEntry and nativeEntry.Parent then nativeEntry:Destroy() end
+        for _,c in ipairs(connections) do c:Disconnect() end
     end)
-    if not shown then recordError("Interface de erro",showError) end
+    log("startup","ready",copied and "Interface Settings clonada" or "Menu Settings indisponivel; interface alternativa")
+    canvas(); info(copied and "UI nativa carregada" or "UI alternativa carregada")
+end
+local ok,err=pcall(boot)
+if not ok then
+    warn("[WessAudit Native] FALHA: "..tostring(err))
+    pcall(function()
+        local p=game:GetService("Players").LocalPlayer
+        local pg=p and p:FindFirstChild("PlayerGui"); if not pg then return end
+        local old=pg:FindFirstChild("WessAuditNative"); if old then old:Destroy() end
+        local g=Instance.new("ScreenGui"); g.Name="WessAuditNative"; g.DisplayOrder=100; g.Parent=pg
+        local t=Instance.new("TextButton"); t.Size=UDim2.new(.9,0,0,150); t.Position=UDim2.new(.05,0,.2,0); t.TextWrapped=true; t.TextSize=15; t.Text="Erro ao iniciar WessAudit:\n"..tostring(err).."\nToque para fechar"; t.Parent=g; t.Activated:Connect(function() g:Destroy() end)
+    end)
 end
