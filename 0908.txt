@@ -1,158 +1,31 @@
--- WessAudit | Diagnostico de interface, somente leitura.
--- LocalScript para uma experiencia autorizada. Sem automacoes de gameplay.
--- Sem dependencias externas, require, chamadas remotas ou APIs de executor.
-print("[WA] 00 - inicio")
-local stage = "01 - servicos"
-local gui
-local status
-local function step(s)
-    stage = s
-    print("[WA] " .. s)
+print("[WA] A - codigo iniciado")
+local players = game:GetService("Players")
+local player = players.LocalPlayer
+print("[WA] B - servico Players encontrado")
+if not player then
+    warn("[WA] LocalPlayer indisponivel: use um LocalScript no cliente")
+    return
 end
-local function main()
-    step("01 - servicos")
-    local Players = game:GetService("Players")
-    local RS = game:GetService("ReplicatedStorage")
-    local Http = game:GetService("HttpService")
-    local UIS = game:GetService("UserInputService")
-    step("02 - PlayerGui")
-    local player = Players.LocalPlayer
-    if not player then error("LocalPlayer indisponivel") end
-    local pg = player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui", 10)
-    if not pg then error("PlayerGui nao carregou") end
-    local old = pg:FindFirstChild("WessAuditUIDiagnostic")
-    if old then old:Destroy() end
-    step("03 - ScreenGui")
-    gui = Instance.new("ScreenGui")
-    gui.Name = "WessAuditUIDiagnostic"
-    gui.ResetOnSpawn = false
-    gui.DisplayOrder = 50
-    gui.Parent = pg
-    local function make(class, parent, props)
-        local obj = Instance.new(class)
-        for k,v in pairs(props) do obj[k] = v end
-        obj.Parent = parent
-        return obj
-    end
-    local white = Color3.fromRGB(255,255,255)
-    local dark = Color3.fromRGB(25,35,49)
-    local accent = Color3.fromRGB(57,90,142)
-    local root = make("Frame",gui,{Size=UDim2.new(1,0,1,0),BackgroundTransparency=1})
-    step("04 - botao flutuante")
-    local gear = make("TextButton",root,{Name="AuditButton",Text="...",TextSize=24,TextColor3=white,BackgroundColor3=dark,Size=UDim2.new(0,48,0,48),Position=UDim2.new(0,12,0,85),Active=true,ZIndex=5})
-    make("UICorner",gear,{CornerRadius=UDim.new(0,12)})
-    step("05 - painel")
-    local panel = make("Frame",root,{Name="Panel",Size=UDim2.new(0,300,0,330),Position=UDim2.new(0,12,0,145),BackgroundColor3=dark,Active=true,ClipsDescendants=true})
-    make("UICorner",panel,{CornerRadius=UDim.new(0,12)})
-    local head = make("TextButton",panel,{Text="WessAudit | Diagnostico",TextSize=16,TextColor3=white,BackgroundColor3=accent,Size=UDim2.new(1,-44,0,44),Active=true,AutoButtonColor=false})
-    local close = make("TextButton",panel,{Text="X",TextSize=18,TextColor3=white,BackgroundColor3=accent,Size=UDim2.new(0,44,0,44),Position=UDim2.new(1,-44,0,0)})
-    status = make("TextLabel",panel,{Text="UI carregada. Somente leitura.",TextWrapped=true,TextSize=14,TextColor3=white,BackgroundTransparency=1,Size=UDim2.new(1,-16,0,56),Position=UDim2.new(0,8,0,48)})
-    local scroll = make("ScrollingFrame",panel,{Size=UDim2.new(1,-16,1,-150),Position=UDim2.new(0,8,0,108),BackgroundTransparency=1,BorderSizePixel=0,CanvasSize=UDim2.new(0,0,0,150),ScrollBarThickness=5,Active=true})
-    local function button(text,y)
-        local b = make("TextButton",scroll,{Text=text,TextSize=15,TextColor3=white,BackgroundColor3=accent,Size=UDim2.new(1,-8,0,44),Position=UDim2.new(0,0,0,y),Active=true})
-        make("UICorner",b,{CornerRadius=UDim.new(0,8)})
-        return b
-    end
-    local scan = button("Verificar interface e objetos",0)
-    local export = button("Exibir JSON para copiar",50)
-    local check = button("Testar botao",100)
-    local grip = make("TextButton",panel,{Text="+",TextSize=22,TextColor3=white,BackgroundColor3=accent,Size=UDim2.new(0,40,0,40),Position=UDim2.new(1,-40,1,-40),Active=true})
-    local report = {scope="client_read_only",placeId=game.PlaceId,placeVersion=game.PlaceVersion,ui="native_minimal"}
-    local function diagnose()
-        local packages = RS:FindFirstChild("Packages")
-        local icon = packages and packages:FindFirstChild("Icon")
-        local settings = pg:FindFirstChild("Settings")
-        report.topbarIconPresent = icon ~= nil and icon:IsA("ModuleScript")
-        report.settingsPresent = settings ~= nil
-        report.counts = {RemoteEvent=0,RemoteFunction=0,ProximityPrompt=0}
-        for _,obj in ipairs(RS:GetDescendants()) do
-            local k=obj.ClassName
-            if report.counts[k] ~= nil then report.counts[k]=report.counts[k]+1 end
-        end
-        for _,obj in ipairs(workspace:GetDescendants()) do
-            if obj:IsA("ProximityPrompt") then report.counts.ProximityPrompt=report.counts.ProximityPrompt+1 end
-        end
-        status.Text="Icon: "..tostring(report.topbarIconPresent).." | Settings: "..tostring(report.settingsPresent).."\nRemotes: "..(report.counts.RemoteEvent+report.counts.RemoteFunction)
-        print("[WA] leitura concluida")
-    end
-    local connections = {}
-    local function connect(signal,fn)
-        local c = signal:Connect(function(...)
-            local ok,err = pcall(fn,...)
-            if not ok then
-                status.Text = tostring(err)
-                warn("[WA] callback: "..tostring(err))
-            end
-        end)
-        connections[#connections+1]=c
-    end
-    step("06 - eventos da interface")
-    connect(scan.Activated,diagnose)
-    connect(check.Activated,function() status.Text="Botao funcionando!" end)
-    connect(close.Activated,function() panel.Visible=false end)
-    connect(export.Activated,function()
-        diagnose()
-        local previous = root:FindFirstChild("ReportOverlay")
-        if previous then previous:Destroy() end
-        local overlay=make("Frame",root,{Name="ReportOverlay",Size=UDim2.new(.9,0,.65,0),Position=UDim2.new(.05,0,.2,0),BackgroundColor3=dark,Active=true,ZIndex=10})
-        make("TextBox",overlay,{Text=Http:JSONEncode(report),ClearTextOnFocus=false,MultiLine=true,TextWrapped=true,TextSize=14,TextColor3=white,BackgroundColor3=dark,Size=UDim2.new(1,0,1,-44),ZIndex=11})
-        local done=make("TextButton",overlay,{Text="Fechar relatorio",TextColor3=white,BackgroundColor3=accent,Size=UDim2.new(1,0,0,44),Position=UDim2.new(0,0,1,-44),ZIndex=11})
-        done.Activated:Connect(function() overlay:Destroy() end)
-    end)
-    local function fit(x,y,w,h)
-        local s=root.AbsoluteSize
-        local sw,sh=math.max(1,s.X),math.max(1,s.Y)
-        if sw<100 or sh<100 then return end
-        w=math.max(math.min(220,sw),math.min(w,sw))
-        h=math.max(math.min(230,sh),math.min(h,sh))
-        panel.Size=UDim2.new(0,w,0,h)
-        panel.Position=UDim2.new(0,math.max(0,math.min(x,sw-w)),0,math.max(0,math.min(y,sh-h)))
-    end
-    local function refit()
-        fit(panel.Position.X.Offset,panel.Position.Y.Offset,panel.Size.X.Offset,panel.Size.Y.Offset)
-        local s=root.AbsoluteSize
-        if s.X>=48 and s.Y>=48 then
-            gear.Position=UDim2.new(0,math.max(0,math.min(gear.Position.X.Offset,s.X-48)),0,math.max(0,math.min(gear.Position.Y.Offset,s.Y-48)))
-        end
-    end
-    local drag
-    local function begin(kind,obj,i)
-        if drag then return end
-        if i.UserInputType~=Enum.UserInputType.Touch and i.UserInputType~=Enum.UserInputType.MouseButton1 then return end
-        drag={kind=kind,input=i,start=i.Position,x=obj.Position.X.Offset,y=obj.Position.Y.Offset,w=panel.Size.X.Offset,h=panel.Size.Y.Offset,moved=false}
-    end
-    connect(gear.InputBegan,function(i) begin("gear",gear,i) end)
-    connect(head.InputBegan,function(i) begin("move",panel,i) end)
-    connect(grip.InputBegan,function(i) begin("resize",panel,i) end)
-    connect(UIS.InputChanged,function(i)
-        local d=drag
-        if not d then return end
-        if i~=d.input and not (d.input.UserInputType==Enum.UserInputType.MouseButton1 and i.UserInputType==Enum.UserInputType.MouseMovement) then return end
-        local dx,dy=i.Position.X-d.start.X,i.Position.Y-d.start.Y
-        if math.abs(dx)+math.abs(dy)>8 then d.moved=true end
-        if not d.moved then return end
-        if d.kind=="gear" then
-            gear.Position=UDim2.new(0,d.x+dx,0,d.y+dy)
-            refit()
-        elseif d.kind=="move" then fit(d.x+dx,d.y+dy,d.w,d.h)
-        else fit(d.x,d.y,d.w+dx,d.h+dy) end
-    end)
-    connect(UIS.InputEnded,function(i)
-        if drag and i==drag.input then
-            local d=drag
-            drag=nil
-            if d.kind=="gear" and not d.moved then panel.Visible=not panel.Visible end
-        end
-    end)
-    connect(root:GetPropertyChangedSignal("AbsoluteSize"),refit)
-    gui.Destroying:Connect(function()
-        for _,c in ipairs(connections) do c:Disconnect() end
-    end)
-    refit()
-    step("07 - interface pronta")
+local pg = player:WaitForChild("PlayerGui", 10)
+if not pg then
+    warn("[WA] PlayerGui indisponivel")
+    return
 end
-local ok,err=pcall(main)
-if not ok then
-    warn("[WA] FALHA em "..stage..": "..tostring(err))
-    if status then status.Text="Falha: "..stage.."\n"..tostring(err) end
-end
+print("[WA] C - PlayerGui encontrado")
+local gui = Instance.new("ScreenGui")
+gui.Name = "WA_SmokeTest"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 50
+local button = Instance.new("TextButton")
+button.Size = UDim2.new(0.8, 0, 0, 64)
+button.Position = UDim2.new(0.1, 0, 0.35, 0)
+button.Text = "WA: interface carregada - toque aqui"
+button.TextScaled = true
+button.Parent = gui
+gui.Parent = pg
+print("[WA] D - interface criada")
+button.Activated:Connect(function()
+    button.Text = "WA: toque recebido"
+    print("[WA] E - toque recebido")
+end)
+print("[WA] F - teste pronto")
