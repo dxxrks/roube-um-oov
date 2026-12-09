@@ -1,0 +1,594 @@
+-- UI original: Barlas (discord: 5nqs). Adaptacao mobile para auditoria passiva.
+-- Luau / LocalScript. Auditoria passiva e simulacoes isoladas em memoria.
+-- Nenhuma automacao joga no servidor; nenhuma descoberta de alvos ou bypass.
+-- Exportacao local opcional somente mediante clique; alternativa: copiar JSON manualmente.
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+local LocalPlayer = Players.LocalPlayer
+assert(LocalPlayer, "Execute em contexto de cliente autorizado")
+local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+local old = playerGui:FindFirstChild("WessAuditMobile")
+if old then old:Destroy() end
+
+local function rgbf(r, g, b) return Color3.new(r, g, b) end
+local Theme = {
+    Accent        = rgbf(0.30, 0.49, 1.00),
+    Text          = rgbf(1, 1, 1),
+    TextDisabled  = rgbf(0.51, 0.52, 0.56),
+    Border        = rgbf(1, 1, 1),  BorderTransparency = 0.97,
+    FrameInactive = rgbf(0.023, 0.039, 0.070),
+    FrameActive   = rgbf(0.043, 0.070, 0.137),
+    Button        = rgbf(0.031, 0.035, 0.058),
+    ButtonHovered = rgbf(0.050, 0.054, 0.078),
+    ButtonActive  = rgbf(0.070, 0.074, 0.098),
+    GroupBoxBg    = rgbf(0.019, 0.035, 0.062),
+    WindowBg      = Color3.fromRGB(2, 2, 2),
+    Font          = Enum.Font.GothamMedium,
+    FontBold      = Enum.Font.GothamBold,
+    TextSize      = 13,
+}
+
+local function New(class, props, children)
+    local o = Instance.new(class)
+    for k, v in pairs(props or {}) do
+        if k == "Font" and typeof(v) == "Font" then
+            o.FontFace = v
+        elseif k ~= "Parent" then
+            o[k] = v
+        end
+    end
+    for _, c in ipairs(children or {}) do c.Parent = o end
+    if props and props.Parent then o.Parent = props.Parent end
+    return o
+end
+
+local function Corner(r) return New("UICorner", { CornerRadius = UDim.new(0, r) }) end
+local function Stroke(color, trans)
+    return New("UIStroke", {
+        Color = color or Theme.Border,
+        Transparency = trans or Theme.BorderTransparency,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+        Thickness = 1,
+    })
+end
+
+local function Tween(obj, t, props, style)
+    local tw = TweenService:Create(obj, TweenInfo.new(t, style or Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props)
+    tw:Play()
+    return tw
+end
+
+local function Label(props)
+    props.BackgroundTransparency = 1
+    props.Font = props.Font or Theme.Font
+    props.TextSize = props.TextSize or Theme.TextSize
+    props.TextColor3 = props.TextColor3 or Theme.Text
+    props.TextXAlignment = props.TextXAlignment or Enum.TextXAlignment.Left
+    return New("TextLabel", props)
+end
+
+-- Dados de referencia: exportacao 1450. Comparacao apenas informativa.
+local BASE = {RemoteEvent=30, RemoteFunction=12, UnreliableRemoteEvent=0,
+    LocalScript=213, ModuleScript=139, ProximityPrompt=53, ClickDetector=9}
+local GROUPS = {
+    {name="Treino", names={"SpeedGain","SlowMode","SpeedOffer"}, review="Ganho, distancia, limite por tempo"},
+    {name="Ovos", names={"PlaceItem","DropEgg","HatchEgg","PickUpItem","HatchRequest","RareEggs","KeepEggOffer"}, review="Propriedade, tempo de incubacao, duplicacao"},
+    {name="Pets", names={"PetPanel","SellPets","FusePets","FuseFx","InstantFused","Equip"}, review="Inventario, venda e fusao atomicas"},
+    {name="Economia", names={"RequestUpgrade","ShopRequest","IndexClaim","Action","CashPileFx"}, review="Saldo, precos, beneficios pagos"},
+    {name="Recompensas", names={"FreeGift","DailyReward","OfflineClaim","LeaveGift","WatchAd"}, review="Cooldown e resgate unico"},
+    {name="Cosmico", names={"Gain","Shop","Film","Fx"}, review="Participacao, Stardust e premios"},
+    {name="Combate", names={"ChickenHit","Swing","SlimeAbilityFx","GuardianSound"}, review="Dano, alcance, cooldown"},
+    {name="Administracao", names={"AdminRemote","AdminSmiteFx","AnnounceBanner","ServerTeleport"}, review="Autorizacao de cada operacao"},
+    {name="Outros", names={"Settings","Notify","EggBanner","AfkRejoin"}, review="Tipos, limites e finalidade"},
+}
+local watched = {}
+for _, group in ipairs(GROUPS) do
+    for _, name in ipairs(group.names) do watched[name] = true end
+end
+local function classify(obj)
+    return obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") or obj:IsA("UnreliableRemoteEvent")
+end
+local function now() return os.date("!%Y-%m-%dT%H:%M:%SZ") end
+local function finite(x)
+    if type(x)=="number" and x==x and math.abs(x)<math.huge then return x end
+    return nil
+end
+local function movement()
+    local character = LocalPlayer.Character
+    local hum = character and character:FindFirstChildOfClass("Humanoid")
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local m = {utc=now(), characterAvailable=character~=nil}
+    if hum then
+        m.walkSpeed=finite(hum.WalkSpeed)
+        m.health=finite(hum.Health)
+        m.maxHealth=finite(hum.MaxHealth)
+        m.state=hum:GetState().Name
+    end
+    if root and root:IsA("BasePart") then
+        m.velocity=finite(root.AssemblyLinearVelocity.Magnitude)
+        m.horizontalVelocity=finite(Vector2.new(root.AssemblyLinearVelocity.X,root.AssemblyLinearVelocity.Z).Magnitude)
+    end
+    return m
+end
+local report = {schema=2, mode="passive_and_offline_simulations", createdUTC=now(),
+    placeId=game.PlaceId, placeVersion=game.PlaceVersion,
+    referencePlaceId=125887819364090, referenceVersion=1450,
+    streamingEnabled=workspace.StreamingEnabled,
+    limitations={"No server calls or server source access", "Counts depend on streaming and session; live scope differs from export",
+        "No remote direction, arguments, authorization or vulnerability confirmed",
+        "No other player data, coordinates, event payloads or credentials collected",
+        "Synthetic tests validate only the fixture; no live gameplay automation or server vulnerability confirmation"},
+    scans={}, movementSamples={}, simulatedTests={}, manualObservations={}, adminReviews={}}
+local function scan()
+    local counts, names, prompts = {}, {}, {}
+    for class in pairs(BASE) do counts[class]=0 end
+    local objects=game:GetDescendants()
+    for index,obj in ipairs(objects) do
+        if counts[obj.ClassName]~=nil then counts[obj.ClassName]+=1 end
+        if classify(obj) and watched[obj.Name] then
+            names[obj.Name]=(names[obj.Name] or 0)+1
+        elseif obj:IsA("ProximityPrompt") then
+            local known={StealPrompt=true,HatchPrompt=true,PadPrompt_Upgrade=true,PadPrompt_RobuxUpgrade=true}
+            local key=known[obj.Name] and obj.Name or "Outros"
+            local p=prompts[key]
+            if not p then p={count=0,enabled=0,minDistance=math.huge,maxDistance=0,minHold=math.huge,maxHold=0}; prompts[key]=p end
+            p.count+=1
+            if obj.Enabled then p.enabled+=1 end
+            p.minDistance=math.min(p.minDistance,obj.MaxActivationDistance)
+            p.maxDistance=math.max(p.maxDistance,obj.MaxActivationDistance)
+            p.minHold=math.min(p.minHold,obj.HoldDuration)
+            p.maxHold=math.max(p.maxHold,obj.HoldDuration)
+        end
+        if index%2000==0 then task.wait() end
+    end
+    local groups={}
+    for _,g in ipairs(GROUPS) do
+        local seen=0
+        for _,n in ipairs(g.names) do if names[n] then seen+=1 end end
+        table.insert(groups,{system=g.name, observedNames=seen, referenceNames=#g.names,
+            status="server_not_tested", review=g.review})
+    end
+    local s={utc=now(), objectCount=#objects, counts=counts, prompts=prompts, systems=groups,
+        referenceVersionMatches=game.PlaceId==report.referencePlaceId and game.PlaceVersion==report.referenceVersion}
+    table.insert(report.scans,s)
+    if #report.scans>10 then table.remove(report.scans,1) end
+    return s
+end
+
+-- Interface baseada no tema e nos componentes New/Label/Corner/Stroke do nxxui.
+-- A geometria foi refeita para largura de celular, sem UIScale que encolha o texto.
+local gui=New("ScreenGui",{Name="WessAuditMobile",ResetOnSpawn=false,
+    ZIndexBehavior=Enum.ZIndexBehavior.Sibling, IgnoreGuiInset=false, Parent=playerGui})
+local root=New("Frame",{Size=UDim2.fromScale(1,1),BackgroundTransparency=1,Parent=gui})
+local main=New("Frame",{Name="Main",Active=true,ClipsDescendants=true,
+    BackgroundColor3=Theme.WindowBg,BorderSizePixel=0,Parent=root}, {Corner(10),Stroke(Theme.Accent,.55)})
+local top=New("TextButton",{Name="DragHeader",Text="",AutoButtonColor=false,Active=true,
+    Size=UDim2.new(1,0,0,50),BackgroundColor3=Theme.FrameActive,Parent=main})
+Label({Text="WessAudit",Font=Theme.FontBold,TextSize=19,Size=UDim2.new(1,-110,0,24),Position=UDim2.fromOffset(12,4),Parent=top})
+Label({Text="AUDITORIA + SIMULACOES",TextColor3=Theme.Accent,TextSize=11,Size=UDim2.new(1,-110,0,16),Position=UDim2.fromOffset(12,28),Parent=top})
+local function button(parent,text,props)
+    local p={Text=text,TextSize=14,Font=Theme.Font,TextColor3=Theme.Text,
+        BackgroundColor3=Theme.FrameActive,AutoButtonColor=true,Active=true,BorderSizePixel=0,Parent=parent}
+    for k,v in pairs(props or {}) do p[k]=v end
+    return New("TextButton",p,{Corner(6),Stroke()})
+end
+local hide=button(top,"×",{TextSize=25,Size=UDim2.fromOffset(42,40),Position=UDim2.new(1,-48,0,5)})
+local nav=New("ScrollingFrame",{Name="Tabs",Size=UDim2.new(1,-16,0,42),Position=UDim2.fromOffset(8,56),
+    BackgroundTransparency=1,BorderSizePixel=0,ScrollBarThickness=3,ScrollingDirection=Enum.ScrollingDirection.X,
+    CanvasSize=UDim2.new(),AutomaticCanvasSize=Enum.AutomaticSize.X,Active=true,Parent=main},
+    {New("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,Padding=UDim.new(0,5),SortOrder=Enum.SortOrder.LayoutOrder})})
+local body=New("ScrollingFrame",{Name="Content",Position=UDim2.fromOffset(8,104),Size=UDim2.new(1,-16,1,-158),
+    BackgroundColor3=Theme.GroupBoxBg,BorderSizePixel=0,ScrollBarThickness=4,ScrollBarImageColor3=Theme.Accent,
+    CanvasSize=UDim2.new(),AutomaticCanvasSize=Enum.AutomaticSize.Y,ScrollingDirection=Enum.ScrollingDirection.Y,
+    Active=true,Parent=main},{Corner(7),New("UIListLayout",{Padding=UDim.new(0,8),SortOrder=Enum.SortOrder.LayoutOrder}),
+    New("UIPadding",{PaddingTop=UDim.new(0,10),PaddingBottom=UDim.new(0,10),PaddingLeft=UDim.new(0,10),PaddingRight=UDim.new(0,10)})})
+local footer=Label({Text="Pronto",TextSize=12,TextWrapped=true,TextColor3=Theme.TextDisabled,
+    Size=UDim2.new(1,-52,0,44),Position=UDim2.new(0,10,1,-48),Parent=main})
+local resize=button(main,"◢",{TextSize=22,Size=UDim2.fromOffset(44,44),Position=UDim2.new(1,-46,1,-46)})
+local dots=button(root,"⋯",{Name="FloatingToggle",TextSize=28,Size=UDim2.fromOffset(46,46),
+    BackgroundColor3=Theme.GroupBoxBg,BackgroundTransparency=.15,ZIndex=10})
+local status="Pronto"
+local function setStatus(text) status=text; if footer.Parent then footer.Text=text end end
+local connections={}
+local alive=true
+local function bind(signal,fn)
+    local c=signal:Connect(fn); table.insert(connections,c); return c
+end
+local function screen() return root.AbsoluteSize end
+local winPos,winSize,dotPos
+local function clampPos(p,s)
+    local v=screen()
+    return Vector2.new(math.clamp(p.X,0,math.max(0,v.X-s.X)),math.clamp(p.Y,0,math.max(0,v.Y-s.Y)))
+end
+local function clampSize(s)
+    local v=screen()
+    local maxW,maxH=math.max(1,v.X-8),math.max(1,v.Y-8)
+    return Vector2.new(math.clamp(s.X,math.min(270,maxW),maxW),math.clamp(s.Y,math.min(230,maxH),maxH))
+end
+local function applyLayout()
+    local v=screen()
+    if v.X<10 or v.Y<10 then return end
+    winSize=clampSize(winSize or Vector2.new(math.min(570,v.X-16),math.min(510,v.Y*.82)))
+    winPos=clampPos(winPos or (v-winSize)/2,winSize)
+    dotPos=clampPos(dotPos or Vector2.new(v.X-54,8),Vector2.new(46,46))
+    main.Size=UDim2.fromOffset(winSize.X,winSize.Y)
+    main.Position=UDim2.fromOffset(winPos.X,winPos.Y)
+    dots.Position=UDim2.fromOffset(dotPos.X,dotPos.Y)
+end
+local function setVisible(v) main.Visible=v end
+hide.Activated:Connect(function() setVisible(false) end)
+-- Gestos dedicados: cada toque controla apenas o seu proprio gesto.
+-- Active=true nos controles captura interacao da GUI; nenhuma propriedade da camera e escrita.
+local gesture
+local function pointer(i) return Vector2.new(i.Position.X,i.Position.Y) end
+local function start(kind,i)
+    if gesture or not winPos then return end
+    if i.UserInputType~=Enum.UserInputType.Touch and i.UserInputType~=Enum.UserInputType.MouseButton1 then return end
+    gesture={kind=kind,input=i,initial=pointer(i),position=kind=="dots" and dotPos or winPos,size=winSize,moved=false}
+end
+for control,kind in pairs({[top]="window",[resize]="resize",[dots]="dots"}) do
+    bind(control.InputBegan,function(i)
+        if kind=="window" then
+            local p=pointer(i)-hide.AbsolutePosition
+            if p.X>=0 and p.Y>=0 and p.X<=hide.AbsoluteSize.X and p.Y<=hide.AbsoluteSize.Y then return end
+        end
+        start(kind,i)
+    end)
+end
+bind(UserInputService.InputChanged,function(i)
+    local g=gesture
+    if not g then return end
+    if i~=g.input and not (g.input.UserInputType==Enum.UserInputType.MouseButton1 and i.UserInputType==Enum.UserInputType.MouseMovement) then return end
+    local delta=pointer(i)-g.initial
+    if delta.Magnitude>7 then g.moved=true end
+    if not g.moved then return end
+    if g.kind=="window" then winPos=clampPos(g.position+delta,winSize)
+    elseif g.kind=="resize" then winSize=clampSize(g.size+delta)
+    else dotPos=clampPos(g.position+delta,Vector2.new(46,46)) end
+    applyLayout()
+end)
+bind(UserInputService.InputEnded,function(i)
+    local g=gesture
+    if not g or i~=g.input then return end
+    gesture=nil
+    if g.kind=="dots" and not g.moved then setVisible(not main.Visible) end
+end)
+bind(root:GetPropertyChangedSignal("AbsoluteSize"),function() gesture=nil; applyLayout() end)
+bind(UserInputService.WindowFocusReleased,function() gesture=nil end)
+bind(UserInputService.InputBegan,function(i,processed)
+    if not processed and i.KeyCode==Enum.KeyCode.Insert then setVisible(not main.Visible) end
+end)
+gui.Destroying:Connect(function()
+    alive=false; gesture=nil
+    for _,c in ipairs(connections) do c:Disconnect() end
+end)
+applyLayout()
+
+local tabs,activeTab={},"Inicio"
+local rowOrder=0
+local busy=false
+local sampling=false
+local sampleGeneration=0
+local function clear()
+    for _,child in ipairs(body:GetChildren()) do if child:IsA("GuiObject") then child:Destroy() end end
+    rowOrder=0; body.CanvasPosition=Vector2.zero
+end
+local function nextRow() rowOrder+=1; return rowOrder end
+local function line(text,heading)
+    return Label({Text=text,TextWrapped=true,TextSize=heading and 16 or 14,
+        Font=heading and Theme.FontBold or Theme.Font,TextColor3=heading and Theme.Accent or Theme.Text,
+        Size=UDim2.new(1,-3,0,0),AutomaticSize=Enum.AutomaticSize.Y,
+        LayoutOrder=nextRow(),Parent=body})
+end
+local function action(text,fn)
+    local b=button(body,text,{Size=UDim2.new(1,-3,0,42),LayoutOrder=nextRow()})
+    b.Activated:Connect(function()
+        local ok,err=pcall(fn)
+        if not ok and alive then setStatus("Erro local: "..tostring(err):sub(1,130)) end
+    end)
+    return b
+end
+local function latest() return report.scans[#report.scans] end
+local render
+local function doScan()
+    if busy then return end
+    busy=true; setStatus("Lendo objetos carregados...")
+    task.spawn(function()
+        local ok,result=pcall(scan)
+        busy=false
+        if not alive then return end
+        if ok then setStatus("Leitura concluida: "..result.objectCount.." objetos"); render()
+        else setStatus("Leitura falhou: "..tostring(result):sub(1,130)) end
+    end)
+end
+local function addSample()
+    local m=movement(); table.insert(report.movementSamples,m)
+    if #report.movementSamples>120 then table.remove(report.movementSamples,1) end
+    return m
+end
+local function save()
+    local content=HttpService:JSONEncode(report)
+    local filename="WessAudit_"..tostring(game.PlaceId).."_"..os.date("!%Y%m%d_%H%M%S")..".json"
+    -- API opcional do ambiente local. Nao depende dela para funcionar.
+    if type(writefile)=="function" then
+        local ok,err=pcall(writefile,filename,content)
+        if ok then setStatus("Arquivo salvo: "..filename); return end
+        setStatus("Nao foi possivel salvar: "..tostring(err):sub(1,90))
+    else setStatus("Sem API de arquivo. Copie o JSON na aba Relatorio.") end
+    activeTab="Relatorio"; render()
+end
+local function showJSON()
+    local previous=body:FindFirstChild("JsonOutput")
+    if previous then previous:Destroy() end
+    local box=New("TextBox",{Name="JsonOutput",Text=HttpService:JSONEncode(report),TextEditable=true,ClearTextOnFocus=false,
+        MultiLine=true,TextWrapped=true,TextSize=12,Font=Enum.Font.Code,TextColor3=Theme.Text,
+        BackgroundColor3=Theme.FrameInactive,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Top,
+        Size=UDim2.new(1,-3,0,100),AutomaticSize=Enum.AutomaticSize.Y,LayoutOrder=nextRow(),Parent=body},{Corner(5)})
+    box.Focused:Connect(function() box.CursorPosition=1; box.SelectionStart=#box.Text+1 end)
+end
+
+-- A suite abaixo e um modelo independente, NAO usa a implementacao do jogo.
+-- Os resultados verificam apenas o comportamento esperado da fixture.
+local suites = {
+    {id="speed", title="Auto Farm de velocidade", cases={
+        {"Treino permitido",true,{near=true, elapsed=1}},
+        {"Fora da area",false,{near=false, elapsed=1}},
+        {"Cooldown nao cumprido",false,{near=true, elapsed=0}},
+    }},
+    {id="hatch", title="Auto Hatch", cases={
+        {"Ovo proprio e pronto",true,{owned=true,ready=true,used=false}},
+        {"Ovo de terceiro",false,{owned=false,ready=true,used=false}},
+        {"Incubacao incompleta",false,{owned=true,ready=false,used=false}},
+        {"Ovo ja consumido",false,{owned=true,ready=true,used=true}},
+    }},
+    {id="sell", title="Auto Sell", cases={
+        {"Pet proprio e disponivel",true,{owned=true,used=false,locked=false}},
+        {"Pet de terceiro",false,{owned=false,used=false,locked=false}},
+        {"Venda repetida",false,{owned=true,used=true,locked=false}},
+        {"Pet bloqueado",false,{owned=true,used=false,locked=true}},
+    }},
+    {id="rewards", title="Auto Collect Rewards", cases={
+        {"Resgate valido",true,{eligible=true,claimed=false}},
+        {"Resgate duplicado",false,{eligible=true,claimed=true}},
+        {"Requisito nao cumprido",false,{eligible=false,claimed=false}},
+    }},
+    {id="pet_visibility",title="ESP de pets (visibilidade simulada)",cases={
+        {"Pet publico autorizado",true,{public=true,visible=true}},
+        {"Pet privado",false,{public=false,visible=true}},
+        {"Pet fora da visibilidade permitida",false,{public=true,visible=false}},
+    }},
+    {id="egg_visibility",title="ESP de ovos raros (visibilidade simulada)",cases={
+        {"Ovo publico autorizado",true,{public=true,visible=true}},
+        {"Ovo ainda nao revelado",false,{public=false,visible=true}},
+        {"Ovo fora da visibilidade permitida",false,{public=true,visible=false}},
+    }},
+}
+local function fixture(id, f)
+    if id=="speed" then return f.near and f.elapsed>=1 end
+    if id=="hatch" then return f.owned and f.ready and not f.used end
+    if id=="sell" then return f.owned and not f.used and not f.locked end
+    if id=="rewards" then return f.eligible and not f.claimed end
+    return f.public and f.visible
+end
+local function boundedAppend(arr, value, limit)
+    table.insert(arr,value)
+    if #arr>limit then table.remove(arr,1) end
+end
+local function simulate(suite)
+    local result={utc=now(),system=suite.id,title=suite.title,mode="synthetic_fixture_only",serverTested=false,cases={}}
+    local matches=0
+    for _,case in ipairs(suite.cases) do
+        local actual=fixture(suite.id,case[3])
+        local match=actual==case[2]
+        if match then matches+=1 end
+        table.insert(result.cases,{name=case[1],expectedAllowed=case[2],fixtureAllowed=actual,matched=match})
+    end
+    result.matched=matches; result.total=#suite.cases
+    boundedAppend(report.simulatedTests,result,60)
+    return result
+end
+-- Somente valores numericos do proprio jogador, quando ja replicados.
+-- Sem posicoes, inventario de terceiros, argumentos de remotes ou dados ocultos.
+local function ownSnapshot()
+    local m=movement()
+    local stats=LocalPlayer:FindFirstChild("leaderstats")
+    local allowed={speed=true,money=true,cash=true,coins=true,stardust=true,gems=true,eggs=true,pets=true}
+    m.stats={}
+    if stats then
+        for _,v in ipairs(stats:GetChildren()) do
+            if allowed[string.lower(v.Name)] and (v:IsA("NumberValue") or v:IsA("IntValue")) then
+                m.stats[v.Name]=finite(v.Value)
+            end
+        end
+    end
+    return m
+end
+local pending={}
+local function observeStart(id)
+    pending[id]=ownSnapshot()
+end
+local function observeEnd(id)
+    if not pending[id] then return false end
+    local before=pending[id]; pending[id]=nil
+    local after=ownSnapshot(); local deltas={}
+    for k,v in pairs(before.stats) do
+        if after.stats[k]~=nil then deltas[k]=finite(after.stats[k]-v) end
+    end
+    boundedAppend(report.manualObservations,{system=id,mode="manual_normal_gameplay",before=before,after=after,statDeltas=deltas,serverTested=false,conclusion="observed_change_only"},60)
+    return true
+end
+local function adminReview()
+    local rs=game:GetService("ReplicatedStorage")
+    local found={}
+    for _,name in ipairs({"AdminRemote","AdminSmiteFx","AnnounceBanner","ServerTeleport"}) do
+        local obj=rs:FindFirstChild(name)
+        table.insert(found,{name=name,present=obj~=nil,class=obj and obj.ClassName or "not_loaded"})
+    end
+    local item={utc=now(),mode="metadata_only",serverTested=false,exploitability="unknown",objects=found,
+        checks={"Autorizacao individual de cada comando no servidor","Identidade do solicitante determinada pelo servidor","Alvos e argumentos validados","Limites de frequencia e logs de auditoria","Negar comandos a usuarios nao autorizados"}}
+    boundedAppend(report.adminReviews,item,20)
+    return item
+end
+local function copyJSON()
+    local content=HttpService:JSONEncode(report)
+    if type(setclipboard)=="function" then
+        local ok=pcall(setclipboard,content)
+        if ok then setStatus("JSON copiado para o clipboard"); return end
+    end
+    setStatus("Clipboard indisponivel. Selecione o JSON manualmente.")
+    showJSON()
+end
+
+render=function()
+    if not alive then return end
+    clear()
+    for name,b in pairs(tabs) do b.BackgroundColor3=name==activeTab and Theme.Accent or Theme.FrameActive end
+    local s=latest()
+    if activeTab=="Inicio" then
+        line("Leitura passiva + testes simulados",true)
+        line("Inventario replicado, configuracoes de interacao e estado do proprio personagem. Nao envia pedidos aos remotes nem confirma falhas do servidor.")
+        line("Place: "..tostring(game.PlaceId).." | Versao: "..tostring(game.PlaceVersion))
+        if game.PlaceId~=report.referencePlaceId then line("ATENCAO: Place diferente do JSON de referencia.") end
+        action(busy and "Leitura em andamento..." or "Executar leitura geral",doScan)
+        action("Salvar relatorio JSON",save)
+        line("Arraste o titulo para mover. Arraste o canto inferior direito para redimensionar. Toque nos tres pontos para abrir/fechar; arraste para mover o botao.")
+        line("Ultima leitura: "..(s and s.utc or "nenhuma"))
+    elseif activeTab=="Sistemas" then
+        line("Sistemas da auditoria",true)
+        action("Atualizar leitura",doScan)
+        if s then
+            for _,g in ipairs(s.systems) do
+                line(g.system.." — "..g.observedNames.."/"..g.referenceNames.." nomes",true)
+                line("Servidor nao testado. Revisar: "..g.review)
+            end
+            line("Presenca por nome nao identifica direcao de comunicacao ou permissao.")
+        else line("Execute a leitura geral para preencher esta aba.") end
+    elseif activeTab=="Interacoes" then
+        line("Prompts carregados",true)
+        action("Atualizar leitura",doScan)
+        if s then
+            local keys={}; for k in pairs(s.prompts) do table.insert(keys,k) end; table.sort(keys)
+            for _,k in ipairs(keys) do local p=s.prompts[k]
+                line(k.." — "..p.count.." ("..p.enabled.." ativos)",true)
+                line(string.format("Distancia: %.1f a %.1f studs | Hold: %.2f a %.2f s",p.minDistance,p.maxDistance,p.minHold,p.maxHold))
+            end
+            line("ClickDetectors: "..s.counts.ClickDetector)
+        else line("Sem leitura ainda.") end
+        line("Configuracoes locais nao comprovam que o servidor valida distancia ou tempo.")
+    elseif activeTab=="Movimento" then
+        line("Telemetria do proprio personagem",true)
+        action("Registrar amostra",function() addSample(); setStatus("Amostra registrada"); render() end)
+        action(sampling and "Parar amostragem" or "Amostrar por 60 segundos",function()
+            if sampling then sampling=false; sampleGeneration+=1; setStatus("Amostragem parada"); render(); return end
+            sampleGeneration+=1
+            local generation=sampleGeneration
+            sampling=true; render(); setStatus("Amostragem local a cada 5 s")
+            task.spawn(function()
+                for i=1,12 do
+                    if not alive or not sampling or generation~=sampleGeneration then break end
+                    addSample()
+                    if activeTab=="Movimento" then render() end
+                    task.wait(5)
+                end
+                if alive and sampling and generation==sampleGeneration then sampling=false; setStatus("Amostragem concluida"); if activeTab=="Movimento" then render() end end
+            end)
+        end)
+        local m=report.movementSamples[#report.movementSamples]
+        if m then
+            line("WalkSpeed: "..tostring(m.walkSpeed or "indisponivel"))
+            line("Velocidade horizontal: "..(m.horizontalVelocity and string.format("%.2f studs/s",m.horizontalVelocity) or "indisponivel"))
+            line("Vida: "..tostring(m.health or "?").." / "..tostring(m.maxHealth or "?"))
+            line("Estado: "..tostring(m.state or "indisponivel"))
+        end
+        line("Amostras guardadas: "..#report.movementSamples.." / 120")
+        line("Nao altera velocidade, dano, colisao, posicao ou camera.")
+    elseif activeTab=="Inventario" then
+        line("Contagem de classes",true)
+        action("Atualizar leitura",doScan)
+        if s then
+            local keys={}; for k in pairs(BASE) do table.insert(keys,k) end; table.sort(keys)
+            for _,k in ipairs(keys) do line(k..": "..s.counts[k].." | JSON: "..BASE[k]) end
+            line("Total carregado: "..s.objectCount)
+            line("Streaming: "..tostring(workspace.StreamingEnabled))
+            if not s.referenceVersionMatches then line("Versao ou Place diferente: comparacao apenas ilustrativa.") end
+        else line("Sem leitura ainda.") end
+        line("O escopo da leitura ao vivo difere do JSON. Streaming, sessao e interface alteram as contagens.")
+    elseif activeTab=="Testes" then
+        line("Testes automaticos isolados",true)
+        line("SIMULACAO: nenhum teste abaixo executa a funcao real do jogo. Os cenarios usam apenas dados ficticios em memoria; PASS nao prova que o servidor esta protegido.")
+        action("Rodar todos os cenarios",function()
+            local total=0
+            for _,suite in ipairs(suites) do total+=simulate(suite).total end
+            setStatus(tostring(total).." cenarios simulados; servidor nao testado"); render()
+        end)
+        for _,suite in ipairs(suites) do
+            local current=suite
+            line(current.title,true)
+            action("Simular cenarios",function()
+                local r=simulate(current); setStatus("Simulacao: "..r.matched.."/"..r.total.." resultados esperados"); render()
+            end)
+            for i=#report.simulatedTests,1,-1 do
+                local r=report.simulatedTests[i]
+                if r.system==current.id then
+                    for _,c in ipairs(r.cases) do line((c.matched and "PASS (modelo): " or "FAIL (modelo): ")..c.name) end
+                    break
+                end
+            end
+        end
+    elseif activeTab=="Observacao" then
+        line("Registrar teste manual",true)
+        line("Inicie a observacao, realize a acao normalmente na interface oficial e finalize. So registra estatisticas ja replicadas do seu personagem. Nao automatiza a acao.")
+        for _,suite in ipairs(suites) do
+            local current=suite
+            if current.id~="pet_visibility" and current.id~="egg_visibility" then
+                line(current.title,true)
+                action(pending[current.id] and "Finalizar observacao" or "Registrar estado inicial",function()
+                    if pending[current.id] then observeEnd(current.id); setStatus("Observacao registrada")
+                    else observeStart(current.id); setStatus("Estado inicial salvo. Realize a acao normalmente.") end
+                    render()
+                end)
+            end
+        end
+        line("Observacoes concluidas: "..#report.manualObservations)
+        line("Mudancas de valores nao demonstram por si so uma falha. Estatisticas podem estar indisponiveis.")
+    elseif activeTab=="Admin" then
+        line("Administracao: somente metadados",true)
+        action("Analisar exposicao administrativa",function() adminReview(); setStatus("Metadados registrados; explorabilidade desconhecida"); render() end)
+        local r=report.adminReviews[#report.adminReviews]
+        if r then
+            for _,o in ipairs(r.objects) do line(o.name..": "..o.class) end
+            line("Explorabilidade: INDETERMINADA",true)
+            for _,c in ipairs(r.checks) do line("Revisar: "..c) end
+        end
+        line("Nenhum comando administrativo e enviado. Presenca de um remote nao prova ausencia de autorizacao.")
+    elseif activeTab=="Relatorio" then
+        line("Exportacao local",true)
+        line("Leituras: "..#report.scans.." | Amostras: "..#report.movementSamples)
+        action("Salvar arquivo .json",save)
+        action("Copiar JSON para clipboard",copyJSON)
+        action("Exibir JSON para copiar",showJSON)
+        line("Simulacoes: "..#report.simulatedTests.." | Observacoes: "..#report.manualObservations.." | Admin: "..#report.adminReviews)
+        action("Limpar relatorio",function()
+            if busy or sampling then setStatus("Pare a coleta antes de limpar"); return end
+            report.scans={}; report.movementSamples={}; report.simulatedTests={}; report.manualObservations={}; report.adminReviews={}; pending={}; setStatus("Relatorio limpo"); render()
+        end)
+        line("Sem envio externo. Se o ambiente nao oferecer gravacao local, selecione e copie o texto JSON. A copia nao modifica o relatorio original.")
+        line("A exportacao nao inclui dados de terceiros nem argumentos de remotes.")
+    elseif activeTab=="Ajustes" then
+        line("Interface",true)
+        action("Aumentar janela",function() winSize=clampSize(winSize+Vector2.new(32,32)); applyLayout() end)
+        action("Diminuir janela",function() winSize=clampSize(winSize-Vector2.new(32,32)); applyLayout() end)
+        action("Centralizar janela",function() winPos=(screen()-winSize)/2; applyLayout() end)
+        action("Restaurar tamanho e posicao",function() winSize=nil; winPos=nil; dotPos=nil; applyLayout() end)
+        action("Encerrar painel",function() sampling=false; gui:Destroy() end)
+        line("A UI nao altera a camera ou os controles. Gestos sobre os botoes usam captura nativa da GUI.")
+    end
+end
+for i,name in ipairs({"Inicio","Testes","Observacao","Admin","Sistemas","Interacoes","Movimento","Inventario","Relatorio","Ajustes"}) do
+    local b=button(nav,name,{Size=UDim2.fromOffset(104,36),LayoutOrder=i})
+    tabs[name]=b
+    b.Activated:Connect(function() activeTab=name; render() end)
+end
+render()
