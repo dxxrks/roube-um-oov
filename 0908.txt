@@ -1,6 +1,6 @@
 -- UI original: Barlas (discord: 5nqs). Adaptacao mobile para auditoria passiva.
--- Luau / LocalScript. Auditoria passiva e simulacoes isoladas em memoria.
--- Nenhuma automacao joga no servidor; nenhuma descoberta de alvos ou bypass.
+-- Luau. Auditoria de interacoes reais em sessao individual de teste.
+-- Sem chamadas diretas aos remotes; interacoes normais podem alterar o progresso real.
 -- Exportacao local opcional somente mediante clique; alternativa: copiar JSON manualmente.
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
@@ -112,15 +112,15 @@ local function movement()
     end
     return m
 end
-local report = {schema=2, mode="passive_and_offline_simulations", createdUTC=now(),
+local report = {schema=3, mode="live_ui_and_passive_audit", createdUTC=now(),
     placeId=game.PlaceId, placeVersion=game.PlaceVersion,
     referencePlaceId=125887819364090, referenceVersion=1450,
     streamingEnabled=workspace.StreamingEnabled,
-    limitations={"No server calls or server source access", "Counts depend on streaming and session; live scope differs from export",
+    limitations={"No direct remote calls or server source access", "Counts depend on streaming and session; live scope differs from export",
         "No remote direction, arguments, authorization or vulnerability confirmed",
         "No other player data, coordinates, event payloads or credentials collected",
-        "Synthetic tests validate only the fixture; no live gameplay automation or server vulnerability confirmation"},
-    scans={}, movementSamples={}, simulatedTests={}, manualObservations={}, adminReviews={}}
+        "UI input can trigger real gameplay; server acceptance and exploitability are not confirmed by client observations"},
+    scans={}, movementSamples={}, liveActions={}, visualReadings={}, manualObservations={}, adminReviews={}}
 local function scan()
     local counts, names, prompts = {}, {}, {}
     for class in pairs(BASE) do counts[class]=0 end
@@ -167,7 +167,7 @@ local main=New("Frame",{Name="Main",Active=true,ClipsDescendants=true,
 local top=New("TextButton",{Name="DragHeader",Text="",AutoButtonColor=false,Active=true,
     Size=UDim2.new(1,0,0,50),BackgroundColor3=Theme.FrameActive,Parent=main})
 Label({Text="WessAudit",Font=Theme.FontBold,TextSize=19,Size=UDim2.new(1,-110,0,24),Position=UDim2.fromOffset(12,4),Parent=top})
-Label({Text="AUDITORIA + SIMULACOES",TextColor3=Theme.Accent,TextSize=11,Size=UDim2.new(1,-110,0,16),Position=UDim2.fromOffset(12,28),Parent=top})
+Label({Text="AUDITORIA + TESTES REAIS",TextColor3=Theme.Accent,TextSize=11,Size=UDim2.new(1,-110,0,16),Position=UDim2.fromOffset(12,28),Parent=top})
 local function button(parent,text,props)
     local p={Text=text,TextSize=14,Font=Theme.Font,TextColor3=Theme.Text,
         BackgroundColor3=Theme.FrameActive,AutoButtonColor=true,Active=true,BorderSizePixel=0,Parent=parent}
@@ -329,65 +329,9 @@ local function showJSON()
     box.Focused:Connect(function() box.CursorPosition=1; box.SelectionStart=#box.Text+1 end)
 end
 
--- A suite abaixo e um modelo independente, NAO usa a implementacao do jogo.
--- Os resultados verificam apenas o comportamento esperado da fixture.
-local suites = {
-    {id="speed", title="Auto Farm de velocidade", cases={
-        {"Treino permitido",true,{near=true, elapsed=1}},
-        {"Fora da area",false,{near=false, elapsed=1}},
-        {"Cooldown nao cumprido",false,{near=true, elapsed=0}},
-    }},
-    {id="hatch", title="Auto Hatch", cases={
-        {"Ovo proprio e pronto",true,{owned=true,ready=true,used=false}},
-        {"Ovo de terceiro",false,{owned=false,ready=true,used=false}},
-        {"Incubacao incompleta",false,{owned=true,ready=false,used=false}},
-        {"Ovo ja consumido",false,{owned=true,ready=true,used=true}},
-    }},
-    {id="sell", title="Auto Sell", cases={
-        {"Pet proprio e disponivel",true,{owned=true,used=false,locked=false}},
-        {"Pet de terceiro",false,{owned=false,used=false,locked=false}},
-        {"Venda repetida",false,{owned=true,used=true,locked=false}},
-        {"Pet bloqueado",false,{owned=true,used=false,locked=true}},
-    }},
-    {id="rewards", title="Auto Collect Rewards", cases={
-        {"Resgate valido",true,{eligible=true,claimed=false}},
-        {"Resgate duplicado",false,{eligible=true,claimed=true}},
-        {"Requisito nao cumprido",false,{eligible=false,claimed=false}},
-    }},
-    {id="pet_visibility",title="ESP de pets (visibilidade simulada)",cases={
-        {"Pet publico autorizado",true,{public=true,visible=true}},
-        {"Pet privado",false,{public=false,visible=true}},
-        {"Pet fora da visibilidade permitida",false,{public=true,visible=false}},
-    }},
-    {id="egg_visibility",title="ESP de ovos raros (visibilidade simulada)",cases={
-        {"Ovo publico autorizado",true,{public=true,visible=true}},
-        {"Ovo ainda nao revelado",false,{public=false,visible=true}},
-        {"Ovo fora da visibilidade permitida",false,{public=true,visible=false}},
-    }},
-}
-local function fixture(id, f)
-    if id=="speed" then return f.near and f.elapsed>=1 end
-    if id=="hatch" then return f.owned and f.ready and not f.used end
-    if id=="sell" then return f.owned and not f.used and not f.locked end
-    if id=="rewards" then return f.eligible and not f.claimed end
-    return f.public and f.visible
-end
-local function boundedAppend(arr, value, limit)
-    table.insert(arr,value)
-    if #arr>limit then table.remove(arr,1) end
-end
-local function simulate(suite)
-    local result={utc=now(),system=suite.id,title=suite.title,mode="synthetic_fixture_only",serverTested=false,cases={}}
-    local matches=0
-    for _,case in ipairs(suite.cases) do
-        local actual=fixture(suite.id,case[3])
-        local match=actual==case[2]
-        if match then matches+=1 end
-        table.insert(result.cases,{name=case[1],expectedAllowed=case[2],fixtureAllowed=actual,matched=match})
-    end
-    result.matched=matches; result.total=#suite.cases
-    boundedAppend(report.simulatedTests,result,60)
-    return result
+local suites={{id="speed",title="Treino"},{id="hatch",title="Incubacao"},{id="sell",title="Venda"},{id="rewards",title="Recompensas"}}
+local function boundedAppend(arr,value,limit)
+    table.insert(arr,value); if #arr>limit then table.remove(arr,1) end
 end
 -- Somente valores numericos do proprio jogador, quando ja replicados.
 -- Sem posicoes, inventario de terceiros, argumentos de remotes ou dados ocultos.
@@ -441,14 +385,268 @@ local function copyJSON()
     showJSON()
 end
 
+-- Real client-side actions in a single-player test session. No direct remote calls.
+local RS=game:GetService("ReplicatedStorage")
+local PPS=game:GetService("ProximityPromptService")
+local function at(root,path)
+    local node=root
+    for segment in string.gmatch(path,"[^/]+") do
+        node=node and node:FindFirstChild(segment)
+        if not node then return nil end
+    end
+    return node
+end
+local function visible(o)
+    if not o or not o:IsDescendantOf(playerGui) then return false end
+    local p=o
+    while p and p~=playerGui do
+        if p:IsA("GuiObject") and not p.Visible then return false end
+        if p:IsA("LayerCollector") and not p.Enabled then return false end
+        p=p.Parent
+    end
+    return o.AbsoluteSize.X>0 and o.AbsoluteSize.Y>0
+end
+local function textAt(path)
+    local x=at(playerGui,path)
+    if x and (x:IsA("TextLabel") or x:IsA("TextButton")) then return x.Text end
+    return nil
+end
+local function liveSnapshot()
+    local m=ownSnapshot()
+    m.hud={speed=textAt("Core/BalanceZone/Speed/Value"),cash=textAt("Core/BalanceZone/Cash/Value"),
+        saleTotal=textAt("SellPets/Container/Window/Footer/Total"),dailyStreak=textAt("DailyRewards/Container/Window/Footer/Total")}
+    return m
+end
+local function liveLog(system,status,detail,before,after)
+    boundedAppend(report.liveActions,{utc=now(),system=system,status=status,detail=detail,before=before,after=after,
+        vulnerabilityConfirmed=false},150)
+end
+local armed=false
+local running=nil
+local generation=0
+local signalMode="MouseButton1Click"
+local shownPrompts=setmetatable({},{__mode="k"})
+local visualFlags={pets=false,eggs=false}
+local visualGeneration=0
+local visualFolder=nil
+local function allowed()
+    return alive and armed and game.PlaceId==report.referencePlaceId and #Players:GetPlayers()==1
+end
+local function stopAll(reason)
+    if running=="speed" then
+        local c=LocalPlayer.Character
+        local h=c and c:FindFirstChildOfClass("Humanoid")
+        local r=c and c:FindFirstChild("HumanoidRootPart")
+        if h and r then pcall(function() h:MoveTo(r.Position) end) end
+    end
+    generation+=1; running=nil; visualGeneration+=1; visualFlags.pets=false; visualFlags.eggs=false
+    if visualFolder then visualFolder:Destroy(); visualFolder=nil end
+    if reason then setStatus(reason) end
+end
+bind(Players.PlayerAdded,function()
+    armed=false; stopAll("Teste interrompido: outro jogador entrou")
+end)
+gui.Destroying:Connect(function() stopAll() end)
+bind(PPS.PromptShown,function(p) shownPrompts[p]=true end)
+bind(PPS.PromptHidden,function(p) shownPrompts[p]=nil end)
+local function ownPlot()
+    local plots=workspace:FindFirstChild("Plots")
+    if not plots then return nil end
+    for _,plot in ipairs(plots:GetChildren()) do
+        local name=at(plot,"PlotSign/PlayerPlotSign/Frame/PlayerName")
+        -- Do not infer ownership from proximity or a plot number.
+        if name and name:IsA("TextLabel") and name.Text==LocalPlayer.Name then return plot end
+    end
+    return nil
+end
+local function charParts()
+    local c=LocalPlayer.Character
+    local h=c and c:FindFirstChildOfClass("Humanoid")
+    local r=c and c:FindFirstChild("HumanoidRootPart")
+    if not h or not r or not r:IsA("BasePart") or h.Health<=0 then return nil,nil end
+    return h,r
+end
+local function speedStep()
+    local plot=ownPlot()
+    local belt=plot and (at(plot,"Treadmill/Belt") or plot:FindFirstChild("TreadmillSpot"))
+    local h,r=charParts()
+    if not belt or not belt:IsA("BasePart") or not h then return "waiting","Esteira propria ou personagem indisponivel" end
+    local delta=r.Position-belt.Position
+    if delta.Magnitude>35 then return "waiting","Aproxime-se da sua esteira (ate 35 studs)" end
+    local p=belt.CFrame:PointToObjectSpace(r.Position)
+    if math.abs(p.X)<=belt.Size.X/2 and math.abs(p.Z)<=belt.Size.Z/2 and math.abs(p.Y)<8 then
+        return "observing","Personagem sobre a esteira; ganho depende da logica real do jogo"
+    end
+    h:MoveTo(belt.Position)
+    return "input_sent","MoveTo normal, em direcao a esteira propria"
+end
+local function promptPosition(p)
+    local q=p.Parent
+    if q and q:IsA("Attachment") then return q.WorldPosition end
+    if q and q:IsA("BasePart") then return q.Position end
+    if q and q:IsA("Model") then return q:GetPivot().Position end
+    return nil
+end
+local attemptedPrompts=setmetatable({},{__mode="k"})
+local function hatchStep()
+    local plot=ownPlot(); local _,r=charParts()
+    if not plot or not r then return "waiting","Plot proprio indisponivel" end
+    local items=plot:FindFirstChild("PlacedItems")
+    if not items then return "waiting","Sem itens colocados" end
+    for _,p in ipairs(items:GetDescendants()) do
+        if p:IsA("ProximityPrompt") and p.Name=="HatchPrompt" and p.Enabled and shownPrompts[p] and not attemptedPrompts[p] then
+            local pos=promptPosition(p)
+            if pos and (pos-r.Position).Magnitude<=p.MaxActivationDistance and p.HoldDuration<=5 then
+                attemptedPrompts[p]=true
+                p:InputHoldBegin()
+                task.wait(math.max(.15,p.HoldDuration+.1))
+                if p.Parent then p:InputHoldEnd() end
+                return "input_sent","HatchPrompt proprio, visivel e dentro do alcance"
+            end
+        end
+    end
+    return "waiting","Aproxime-se de um ovo pronto; o prompt precisa aparecer naturalmente"
+end
+local attemptedButtons={}
+local function activate(path,key)
+    local b=at(playerGui,path)
+    if not b or not b:IsA("GuiButton") or not b.Active or not visible(b) then return "waiting","Botao oficial nao esta disponivel/visivel" end
+    local okInteract,interactable=pcall(function() return b.Interactable end)
+    if okInteract and not interactable then return "waiting","Botao desabilitado" end
+    if attemptedButtons[key] then return "waiting","Acao ja tentada nesta rodada; evitando repeticao" end
+    if type(firesignal)~="function" then return "unsupported","Ambiente nao oferece firesignal; acione manualmente" end
+    attemptedButtons[key]=true
+    -- Only one selected GUI signal, never both; no hidden buttons or direct remotes.
+    local ok,err=pcall(function() firesignal(b[signalMode]) end)
+    if not ok then return "input_error",tostring(err):sub(1,140) end
+    return "input_sent","Sinal de interface "..signalMode.."; resposta do servidor nao confirmada"
+end
+local function sellStep()
+    local total=textAt("SellPets/Container/Window/Footer/Total")
+    if not total or not string.find(total,"[1-9]") then return "waiting","Selecione manualmente os pets de teste; total precisa ser positivo" end
+    return activate("SellPets/Container/Window/Footer/Sell","sale")
+end
+local rewardPaths={"DailyRewards/Container/Window/Footer/Claim","FreeGift/Window/Field/Claim","OfflineRewards/Window/Body/Field/Claim","LeaveGift/Container/Window/Footer/Claim"}
+local function rewardStep()
+    for _,path in ipairs(rewardPaths) do
+        local b=at(playerGui,path)
+        local label=textAt(path.."/Label")
+        if b and visible(b) and label and string.lower(label):find("claim",1,true) and not attemptedButtons[path] then
+            return activate(path,path)
+        end
+    end
+    return "waiting","Nenhuma recompensa com botao Claim visivel e ainda nao tentado"
+end
+local liveSteps={speed=speedStep,hatch=hatchStep,sell=sellStep,rewards=rewardStep}
+local liveTitles={speed="Auto Farm Speed",hatch="Auto Hatch",sell="Auto Sell (selecionados)",rewards="Auto Collect Rewards"}
+local function startLive(id)
+    if not allowed() then setStatus("Arme o modo de teste; somente neste Place e com um jogador"); return end
+    if running then setStatus("Pare a rodada atual antes de iniciar outra"); return end
+    generation+=1; local gen=generation
+    attemptedButtons={}; attemptedPrompts=setmetatable({},{__mode="k"})
+    running=id; local baseline=liveSnapshot()
+    liveLog(id,"started","Rodada de aproximadamente 60 segundos, ate 15 ciclos",baseline,nil)
+    setStatus(liveTitles[id].." iniciado"); render()
+    task.spawn(function()
+        local deadline=os.clock()+60
+        for i=1,15 do
+            if gen~=generation or not allowed() or os.clock()>=deadline then break end
+            local before=liveSnapshot()
+            local ok,status,detail=pcall(liveSteps[id])
+            if not ok then detail=tostring(status):sub(1,150); status="local_error" end
+            task.wait(1.5)
+            if not alive then return end
+            liveLog(id,status,detail,before,liveSnapshot())
+            if gen~=generation then return end
+            setStatus(liveTitles[id]..": "..detail)
+            if status=="unsupported" or status=="local_error" or status=="input_error" or (id=="sell" and status=="input_sent") then break end
+            task.wait(2.5)
+        end
+        if alive and gen==generation then
+            running=nil; liveLog(id,"finished","Fim da rodada; variacoes observadas nao provam falhas",baseline,liveSnapshot()); setStatus("Rodada concluida. Consulte o JSON."); if activeTab=="Testes" then render() end
+        end
+    end)
+end
+local function rareValue(v)
+    if type(v)~="string" then return false end
+    local s=string.lower(v):gsub("[%s_%-]","")
+    return ({rare=true,epic=true,legendary=true,mythic=true,mythical=true,secret=true,divine=true,cosmic=true,ultrarare=true})[s]==true
+end
+local function rarityEvidence(m)
+    for _,key in ipairs({"Rarity","EggRarity","Tier"}) do
+        local v=m:GetAttribute(key)
+        if rareValue(v) then return "attribute:"..key..":"..v end
+        local x=m:FindFirstChild(key)
+        if x and x:IsA("StringValue") and rareValue(x.Value) then return "value:"..key..":"..x.Value end
+    end
+    if m:GetAttribute("IsRare")==true then return "attribute:IsRare" end
+    for _,tag in ipairs(m:GetTags()) do if rareValue(tag) or tag=="RareEgg" then return "tag:"..tag end end
+    for _,o in ipairs(m:GetDescendants()) do
+        if o:IsA("TextLabel") and (o.Name=="Rarity" or o.Name=="EggRarity" or o.Name=="Tier") and rareValue(o.Text) then return "label:"..o.Text end
+    end
+    return nil
+end
+local function refreshVisuals()
+    if visualFolder then visualFolder:Destroy(); visualFolder=nil end
+    if not allowed() or not (visualFlags.pets or visualFlags.eggs) then return end
+    visualFolder=Instance.new("Folder"); visualFolder.Name="WessAuditLocalHighlights"; visualFolder.Parent=workspace
+    local pets,eggs,unknown=0,0,0
+    local function mark(m,color)
+        local h=Instance.new("Highlight"); h.Adornee=m; h.DepthMode=Enum.HighlightDepthMode.AlwaysOnTop
+        h.FillColor=color; h.OutlineColor=color; h.FillTransparency=.7; h.OutlineTransparency=.05; h.Parent=visualFolder
+    end
+    if visualFlags.pets then
+        local plot=ownPlot(); local items=plot and plot:FindFirstChild("PlacedItems")
+        local templates=at(RS,"PlotSystem/Placeables/Pets")
+        if items and templates then for _,m in ipairs(items:GetChildren()) do
+            if m:IsA("Model") and templates:FindFirstChild(m.Name) and pets<15 then mark(m,Color3.fromRGB(80,200,255)); pets+=1 end
+        end end
+    end
+    if visualFlags.eggs then
+        local eggTemplates=at(RS,"PlotSystem/Placeables/Eggs")
+        local candidates={}
+        for _,m in ipairs(workspace:GetDescendants()) do
+            if m:IsA("Model") and (m.Name=="Egg" or (eggTemplates and eggTemplates:FindFirstChild(m.Name))) then
+                local parent=m.Parent
+                if parent and not (parent:IsA("Model") and parent.Name=="Egg") then table.insert(candidates,m) end
+            end
+        end
+        for _,m in ipairs(candidates) do
+            local evidence=rarityEvidence(m)
+            if evidence and eggs<15 then mark(m,Color3.fromRGB(255,200,65)); eggs+=1
+            elseif not evidence then unknown+=1 end
+        end
+    end
+    boundedAppend(report.visualReadings,{utc=now(),ownPetsHighlighted=pets,rareEggsHighlighted=eggs,eggsWithoutRarityEvidence=unknown,
+        classification="explicit_metadata_only",serverTested=false},40)
+    setStatus("Pets: "..pets.." | Ovos raros: "..eggs.." | Raridade desconhecida: "..unknown)
+end
+local function toggleVisual(key)
+    if not allowed() then setStatus("Arme o modo de teste primeiro"); return end
+    visualFlags[key]=not visualFlags[key]
+    visualGeneration+=1; local gen=visualGeneration
+    refreshVisuals(); render()
+    if visualFlags.pets or visualFlags.eggs then
+        task.spawn(function()
+            while allowed() and gen==visualGeneration do
+                task.wait(5)
+                if not allowed() or gen~=visualGeneration then break end
+                local ok,err=pcall(refreshVisuals)
+                if not ok then setStatus("Erro visual: "..tostring(err):sub(1,100)); break end
+            end
+            if gen==visualGeneration and not allowed() then stopAll() end
+        end)
+    end
+end
+
 render=function()
     if not alive then return end
     clear()
     for name,b in pairs(tabs) do b.BackgroundColor3=name==activeTab and Theme.Accent or Theme.FrameActive end
     local s=latest()
     if activeTab=="Inicio" then
-        line("Leitura passiva + testes simulados",true)
-        line("Inventario replicado, configuracoes de interacao e estado do proprio personagem. Nao envia pedidos aos remotes nem confirma falhas do servidor.")
+        line("Leitura passiva + interacoes reais",true)
+        line("Inventario replicado, configuracoes de interacao e estado do proprio personagem. Nao chama remotes diretamente; interacoes oficiais podem alterar o progresso. Nao confirma falhas do servidor.")
         line("Place: "..tostring(game.PlaceId).." | Versao: "..tostring(game.PlaceVersion))
         if game.PlaceId~=report.referencePlaceId then line("ATENCAO: Place diferente do JSON de referencia.") end
         action(busy and "Leitura em andamento..." or "Executar leitura geral",doScan)
@@ -503,7 +701,7 @@ render=function()
             line("Estado: "..tostring(m.state or "indisponivel"))
         end
         line("Amostras guardadas: "..#report.movementSamples.." / 120")
-        line("Nao altera velocidade, dano, colisao, posicao ou camera.")
+        line("Esta aba so monitora. A aba Testes pode mover o personagem por MoveTo normal.")
     elseif activeTab=="Inventario" then
         line("Contagem de classes",true)
         action("Atualizar leitura",doScan)
@@ -516,27 +714,27 @@ render=function()
         else line("Sem leitura ainda.") end
         line("O escopo da leitura ao vivo difere do JSON. Streaming, sessao e interface alteram as contagens.")
     elseif activeTab=="Testes" then
-        line("Testes automaticos isolados",true)
-        line("SIMULACAO: nenhum teste abaixo executa a funcao real do jogo. Os cenarios usam apenas dados ficticios em memoria; PASS nao prova que o servidor esta protegido.")
-        action("Rodar todos os cenarios",function()
-            local total=0
-            for _,suite in ipairs(suites) do total+=simulate(suite).total end
-            setStatus(tostring(total).." cenarios simulados; servidor nao testado"); render()
+        line("Testes reais de interface",true)
+        line("Acoes podem alterar o progresso. Use apenas sua sessao privada, com itens descartaveis. A contagem de jogadores nao comprova propriedade do jogo.")
+        action(armed and "Desarmar e parar tudo" or "Armar testes (sessao individual)",function()
+            if armed then armed=false; stopAll("Testes desarmados")
+            elseif game.PlaceId==report.referencePlaceId and #Players:GetPlayers()==1 then armed=true; setStatus("Testes armados")
+            else setStatus("Place diferente ou mais de um jogador") end
+            render()
         end)
-        for _,suite in ipairs(suites) do
-            local current=suite
-            line(current.title,true)
-            action("Simular cenarios",function()
-                local r=simulate(current); setStatus("Simulacao: "..r.matched.."/"..r.total.." resultados esperados"); render()
-            end)
-            for i=#report.simulatedTests,1,-1 do
-                local r=report.simulatedTests[i]
-                if r.system==current.id then
-                    for _,c in ipairs(r.cases) do line((c.matched and "PASS (modelo): " or "FAIL (modelo): ")..c.name) end
-                    break
-                end
-            end
+        action("Parar automacao e ESP",function() stopAll("Testes interrompidos"); render() end)
+        line("Sinal de botoes: "..signalMode)
+        action("Trocar sinal de interface",function() signalMode=signalMode=="MouseButton1Click" and "Activated" or "MouseButton1Click"; render() end)
+        for _,id in ipairs({"speed","hatch","sell","rewards"}) do
+            local key=id
+            action((running==key and "Em andamento: " or "Iniciar: ")..liveTitles[key],function() startLive(key) end)
         end
+        line("Speed: aproxime-se da sua esteira. Hatch: fique perto do ovo pronto ate o prompt aparecer. Sell: selecione os pets descartaveis na tela oficial antes de iniciar. Rewards: abra a tela oficial de recompensa.")
+        action((visualFlags.pets and "Desligar" or "Ligar").." ESP Pets proprios",function() toggleVisual("pets") end)
+        action((visualFlags.eggs and "Desligar" or "Ligar").." ESP Ovos raros",function() toggleVisual("eggs") end)
+        line("ESP usa modelos reais carregados. Raridade precisa estar explicitamente indicada por atributo, tag ou texto. Nenhum ovo sem evidencia sera classificado como raro.")
+        local last=report.liveActions[#report.liveActions]
+        if last then line("Ultimo teste: "..last.system.." / "..last.status.." / "..last.detail) end
     elseif activeTab=="Observacao" then
         line("Registrar teste manual",true)
         line("Inicie a observacao, realize a acao normalmente na interface oficial e finalize. So registra estatisticas ja replicadas do seu personagem. Nao automatiza a acao.")
@@ -569,13 +767,13 @@ render=function()
         action("Salvar arquivo .json",save)
         action("Copiar JSON para clipboard",copyJSON)
         action("Exibir JSON para copiar",showJSON)
-        line("Simulacoes: "..#report.simulatedTests.." | Observacoes: "..#report.manualObservations.." | Admin: "..#report.adminReviews)
+        line("Acoes reais: "..#report.liveActions.." | Leituras ESP: "..#report.visualReadings.." | Admin: "..#report.adminReviews)
         action("Limpar relatorio",function()
-            if busy or sampling then setStatus("Pare a coleta antes de limpar"); return end
-            report.scans={}; report.movementSamples={}; report.simulatedTests={}; report.manualObservations={}; report.adminReviews={}; pending={}; setStatus("Relatorio limpo"); render()
+            if busy or sampling or running or visualFlags.pets or visualFlags.eggs then setStatus("Pare a coleta antes de limpar"); return end
+            report.scans={}; report.movementSamples={}; report.liveActions={}; report.visualReadings={}; report.manualObservations={}; report.adminReviews={}; pending={}; setStatus("Relatorio limpo"); render()
         end)
         line("Sem envio externo. Se o ambiente nao oferecer gravacao local, selecione e copie o texto JSON. A copia nao modifica o relatorio original.")
-        line("A exportacao nao inclui dados de terceiros nem argumentos de remotes.")
+        line("A exportacao registra estados observaveis, nao argumentos de remotes ou confirmacao de vulnerabilidades.")
     elseif activeTab=="Ajustes" then
         line("Interface",true)
         action("Aumentar janela",function() winSize=clampSize(winSize+Vector2.new(32,32)); applyLayout() end)
@@ -583,7 +781,7 @@ render=function()
         action("Centralizar janela",function() winPos=(screen()-winSize)/2; applyLayout() end)
         action("Restaurar tamanho e posicao",function() winSize=nil; winPos=nil; dotPos=nil; applyLayout() end)
         action("Encerrar painel",function() sampling=false; gui:Destroy() end)
-        line("A UI nao altera a camera ou os controles. Gestos sobre os botoes usam captura nativa da GUI.")
+        line("A UI nao altera a camera. A automacao Speed usa MoveTo. Gestos sobre os botoes usam captura nativa da GUI.")
     end
 end
 for i,name in ipairs({"Inicio","Testes","Observacao","Admin","Sistemas","Interacoes","Movimento","Inventario","Relatorio","Ajustes"}) do
