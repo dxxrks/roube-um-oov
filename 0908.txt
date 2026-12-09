@@ -2,10 +2,29 @@
 -- Luau. Auditoria de interacoes reais em sessao individual de teste.
 -- Sem chamadas diretas aos remotes; interacoes normais podem alterar o progresso real.
 -- Exportacao local opcional somente mediante clique; alternativa: copiar JSON manualmente.
-local bootSteps = {}
+local bootSteps, localErrors = {}, {}
+local function formatError(err)
+    local msg = tostring(err)
+    if type(debug) == "table" and type(debug.traceback) == "function" then
+        local ok, trace = pcall(debug.traceback, msg, 2)
+        if ok and type(trace) == "string" then return trace end
+    end
+    return msg
+end
+local function protected(fn)
+    if type(xpcall) == "function" then return xpcall(fn, formatError) end
+    return pcall(fn)
+end
+local function recordError(context, err)
+    local msg = tostring(err)
+    localErrors[#localErrors + 1] = {context=context, message=msg}
+    if #localErrors > 60 then table.remove(localErrors, 1) end
+    print("[WessAudit 3.2] ERRO " .. context .. ": " .. msg)
+    return msg
+end
 local function checkpoint(name)
     table.insert(bootSteps, {stage=name, elapsed=os.clock()})
-    print("[WessAudit 3.1] " .. name)
+    print("[WessAudit 3.2] " .. name)
 end
 local function initialize()
 checkpoint("01 - Servicos")
@@ -45,10 +64,9 @@ local Theme = {
 local function New(class, props, children)
     local o = Instance.new(class)
     for k, v in pairs(props or {}) do
-        if k == "Font" and typeof(v) == "Font" then
-            o.FontFace = v
-        elseif k ~= "Parent" then
-            o[k] = v
+        if k ~= "Parent" then
+            local ok, err = pcall(function() o[k] = v end)
+            if not ok then error(class .. "." .. k .. ": " .. tostring(err), 2) end
         end
     end
     for _, c in ipairs(children or {}) do c.Parent = o end
@@ -133,7 +151,7 @@ local function movement()
     end
     return m
 end
-local report = {schema=3, revision="3.1", startup=bootSteps, mode="live_ui_and_passive_audit", createdUTC=now(),
+local report = {schema=3, revision="3.2", startup=bootSteps, localErrors=localErrors, mode="live_ui_and_passive_audit", createdUTC=now(),
     placeId=game.PlaceId, placeVersion=game.PlaceVersion,
     referencePlaceId=125887819364090, referenceVersion=1450,
     streamingEnabled=streamingStatus(),
@@ -147,7 +165,7 @@ local function scan()
     for class in pairs(BASE) do counts[class]=0 end
     local objects=game:GetDescendants()
     for index,obj in ipairs(objects) do
-        if counts[obj.ClassName]~=nil then counts[obj.ClassName]+=1 end
+        if counts[obj.ClassName]~=nil then counts[obj.ClassName] = counts[obj.ClassName] + 1 end
         if classify(obj) and watched[obj.Name] then
             names[obj.Name]=(names[obj.Name] or 0)+1
         elseif obj:IsA("ProximityPrompt") then
@@ -155,8 +173,8 @@ local function scan()
             local key=known[obj.Name] and obj.Name or "Outros"
             local p=prompts[key]
             if not p then p={count=0,enabled=0,minDistance=math.huge,maxDistance=0,minHold=math.huge,maxHold=0}; prompts[key]=p end
-            p.count+=1
-            if obj.Enabled then p.enabled+=1 end
+            p.count = p.count + 1
+            if obj.Enabled then p.enabled = p.enabled + 1 end
             p.minDistance=math.min(p.minDistance,obj.MaxActivationDistance)
             p.maxDistance=math.max(p.maxDistance,obj.MaxActivationDistance)
             p.minHold=math.min(p.minHold,obj.HoldDuration)
@@ -167,7 +185,7 @@ local function scan()
     local groups={}
     for _,g in ipairs(GROUPS) do
         local seen=0
-        for _,n in ipairs(g.names) do if names[n] then seen+=1 end end
+        for _,n in ipairs(g.names) do if names[n] then seen = seen + 1 end end
         table.insert(groups,{system=g.name, observedNames=seen, referenceNames=#g.names,
             status="server_not_tested", review=g.review})
     end
@@ -216,7 +234,15 @@ local function setStatus(text) status=text; if footer.Parent then footer.Text=te
 local connections={}
 local alive=true
 local function bind(signal,fn)
-    local c=signal:Connect(fn); table.insert(connections,c); return c
+    local c=signal:Connect(function(...)
+        local args=table.pack(...)
+        local ok,err=protected(function() fn(table.unpack(args,1,args.n)) end)
+        if not ok then
+            local msg=recordError("Evento da interface",err)
+            if alive then setStatus("Erro local: "..msg:sub(1,130)) end
+        end
+    end)
+    table.insert(connections,c); return c
 end
 local function screen()
     local s=root.AbsoluteSize
@@ -310,7 +336,7 @@ local function clear()
     for _,child in ipairs(body:GetChildren()) do if child:IsA("GuiObject") then child:Destroy() end end
     rowOrder=0; body.CanvasPosition=Vector2.zero
 end
-local function nextRow() rowOrder+=1; return rowOrder end
+local function nextRow() rowOrder = rowOrder + 1; return rowOrder end
 local function line(text,heading)
     return Label({Text=text,TextWrapped=true,TextSize=heading and 16 or 14,
         Font=heading and Theme.FontBold or Theme.Font,TextColor3=heading and Theme.Accent or Theme.Text,
@@ -320,8 +346,11 @@ end
 local function action(text,fn)
     local b=button(body,text,{Size=UDim2.new(1,-3,0,42),LayoutOrder=nextRow()})
     b.Activated:Connect(function()
-        local ok,err=pcall(fn)
-        if not ok and alive then setStatus("Erro local: "..tostring(err):sub(1,130)) end
+        local ok,err=protected(fn)
+        if not ok then
+            local msg=recordError(text,err)
+            if alive then setStatus("Erro local: "..msg:sub(1,130)) end
+        end
     end)
     return b
 end
@@ -331,11 +360,11 @@ local function doScan()
     if busy then return end
     busy=true; setStatus("Lendo objetos carregados...")
     task.spawn(function()
-        local ok,result=pcall(scan)
+        local ok,result=protected(scan)
         busy=false
         if not alive then return end
         if ok then setStatus("Leitura concluida: "..result.objectCount.." objetos"); render()
-        else setStatus("Leitura falhou: "..tostring(result):sub(1,130)) end
+        else setStatus("Leitura falhou: "..recordError("Leitura geral",result):sub(1,130)) end
     end)
 end
 local function addSample()
@@ -475,7 +504,7 @@ local function stopAll(reason)
         local r=c and c:FindFirstChild("HumanoidRootPart")
         if h and r then pcall(function() h:MoveTo(r.Position) end) end
     end
-    generation+=1; running=nil; visualGeneration+=1; visualFlags.pets=false; visualFlags.eggs=false
+    generation = generation + 1; running=nil; visualGeneration = visualGeneration + 1; visualFlags.pets=false; visualFlags.eggs=false
     if visualFolder then visualFolder:Destroy(); visualFolder=nil end
     if reason then setStatus(reason) end
 end
@@ -578,7 +607,7 @@ local liveTitles={speed="Auto Farm Speed",hatch="Auto Hatch",sell="Auto Sell (se
 local function startLive(id)
     if not allowed() then setStatus("Arme o modo de teste; somente neste Place e com um jogador"); return end
     if running then setStatus("Pare a rodada atual antes de iniciar outra"); return end
-    generation+=1; local gen=generation
+    generation = generation + 1; local gen=generation
     attemptedButtons={}; attemptedPrompts=setmetatable({},{__mode="k"})
     running=id; local baseline=liveSnapshot()
     liveLog(id,"started","Rodada de aproximadamente 60 segundos, ate 15 ciclos",baseline,nil)
@@ -635,7 +664,7 @@ local function refreshVisuals()
         local plot=ownPlot(); local items=plot and plot:FindFirstChild("PlacedItems")
         local templates=at(RS,"PlotSystem/Placeables/Pets")
         if items and templates then for _,m in ipairs(items:GetChildren()) do
-            if m:IsA("Model") and templates:FindFirstChild(m.Name) and pets<15 then mark(m,Color3.fromRGB(80,200,255)); pets+=1 end
+            if m:IsA("Model") and templates:FindFirstChild(m.Name) and pets<15 then mark(m,Color3.fromRGB(80,200,255)); pets = pets + 1 end
         end end
     end
     if visualFlags.eggs then
@@ -649,8 +678,8 @@ local function refreshVisuals()
         end
         for _,m in ipairs(candidates) do
             local evidence=rarityEvidence(m)
-            if evidence and eggs<15 then mark(m,Color3.fromRGB(255,200,65)); eggs+=1
-            elseif not evidence then unknown+=1 end
+            if evidence and eggs<15 then mark(m,Color3.fromRGB(255,200,65)); eggs = eggs + 1
+            elseif not evidence then unknown = unknown + 1 end
         end
     end
     boundedAppend(report.visualReadings,{utc=now(),ownPetsHighlighted=pets,rareEggsHighlighted=eggs,eggsWithoutRarityEvidence=unknown,
@@ -660,7 +689,7 @@ end
 local function toggleVisual(key)
     if not allowed() then setStatus("Arme o modo de teste primeiro"); return end
     visualFlags[key]=not visualFlags[key]
-    visualGeneration+=1; local gen=visualGeneration
+    visualGeneration = visualGeneration + 1; local gen=visualGeneration
     refreshVisuals(); render()
     if visualFlags.pets or visualFlags.eggs then
         task.spawn(function()
@@ -715,8 +744,8 @@ render=function()
         line("Telemetria do proprio personagem",true)
         action("Registrar amostra",function() addSample(); setStatus("Amostra registrada"); render() end)
         action(sampling and "Parar amostragem" or "Amostrar por 60 segundos",function()
-            if sampling then sampling=false; sampleGeneration+=1; setStatus("Amostragem parada"); render(); return end
-            sampleGeneration+=1
+            if sampling then sampling=false; sampleGeneration = sampleGeneration + 1; setStatus("Amostragem parada"); render(); return end
+            sampleGeneration = sampleGeneration + 1
             local generation=sampleGeneration
             sampling=true; render(); setStatus("Amostragem local a cada 5 s")
             task.spawn(function()
@@ -800,6 +829,11 @@ render=function()
     elseif activeTab=="Relatorio" then
         line("Exportacao local",true)
         line("Leituras: "..#report.scans.." | Amostras: "..#report.movementSamples)
+        line("Erros locais: "..#localErrors)
+        if #localErrors>0 then
+            local lastError=localErrors[#localErrors]
+            line("Ultimo erro: "..lastError.context.." / "..lastError.message)
+        end
         action("Salvar arquivo .json",save)
         action("Copiar JSON para clipboard",copyJSON)
         action("Exibir JSON para copiar",showJSON)
@@ -824,23 +858,21 @@ checkpoint("07 - Criando abas")
 for i,name in ipairs({"Inicio","Testes","Observacao","Admin","Sistemas","Interacoes","Movimento","Inventario","Relatorio","Ajustes"}) do
     local b=button(nav,name,{Size=UDim2.fromOffset(104,36),LayoutOrder=i})
     tabs[name]=b
-    b.Activated:Connect(function() activeTab=name; render() end)
+    b.Activated:Connect(function()
+        local ok,err=protected(function() activeTab=name; render() end)
+        if not ok then setStatus(recordError("Aba "..name,err):sub(1,130)) end
+    end)
 end
 render()
 checkpoint("08 - Interface carregada")
-setStatus("V3.1 carregada. Execute a leitura geral.")
+setStatus("V3.2 carregada. Execute a leitura geral.")
 end -- initialize
 
-local function formatError(err)
-    local msg=tostring(err)
-    local ok,trace=pcall(function() return debug.traceback(msg,2) end)
-    return ok and trace or msg
-end
-local success,failure=xpcall(initialize,formatError)
+local success,failure=protected(initialize)
 if not success then
     local stage=bootSteps[#bootSteps]
-    local message="WessAudit 3.1 - erro de inicializacao\n"..(stage and stage.stage or "Antes da inicializacao").."\n"..tostring(failure)
-    warn(message)
+    local message="WessAudit 3.2 - erro de inicializacao\n"..(stage and stage.stage or "Antes da inicializacao").."\n"..tostring(failure)
+    recordError("Inicializacao",message)
     -- Fallback local: permite ler o erro mesmo se a interface principal falhar.
     local shown,showError=pcall(function()
         local player=game:GetService("Players").LocalPlayer
@@ -866,5 +898,5 @@ if not success then
         b.Text="Fechar"; b.TextSize=16; b.Parent=f
         b.Activated:Connect(function() g:Destroy() end)
     end)
-    if not shown then warn("[WessAudit] Fallback: "..tostring(showError)) end
+    if not shown then recordError("Interface de erro",showError) end
 end
