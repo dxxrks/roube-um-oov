@@ -2,15 +2,27 @@
 -- Luau. Auditoria de interacoes reais em sessao individual de teste.
 -- Sem chamadas diretas aos remotes; interacoes normais podem alterar o progresso real.
 -- Exportacao local opcional somente mediante clique; alternativa: copiar JSON manualmente.
+local bootSteps = {}
+local function checkpoint(name)
+    table.insert(bootSteps, {stage=name, elapsed=os.clock()})
+    print("[WessAudit 3.1] " .. name)
+end
+local function initialize()
+checkpoint("01 - Servicos")
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local HttpService = game:GetService("HttpService")
-local LocalPlayer = Players.LocalPlayer
-assert(LocalPlayer, "Execute em contexto de cliente autorizado")
-local playerGui = LocalPlayer:WaitForChild("PlayerGui")
-local old = playerGui:FindFirstChild("WessAuditMobile")
-if old then old:Destroy() end
+checkpoint("02 - Aguardando jogador e PlayerGui")
+local deadline = os.clock()+15
+while not Players.LocalPlayer and os.clock()<deadline do task.wait(.1) end
+local LocalPlayer = assert(Players.LocalPlayer, "LocalPlayer indisponivel apos 15 segundos")
+local playerGui = assert(LocalPlayer:WaitForChild("PlayerGui",15), "PlayerGui indisponivel apos 15 segundos")
+for _,name in ipairs({"WessAuditMobile","WessAuditStartupError"}) do
+    local old = playerGui:FindFirstChild(name)
+    if old then old:Destroy() end
+end
+checkpoint("03 - Tema e metadados")
 
 local function rgbf(r, g, b) return Color3.new(r, g, b) end
 local Theme = {
@@ -90,7 +102,16 @@ end
 local function classify(obj)
     return obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") or obj:IsA("UnreliableRemoteEvent")
 end
-local function now() return os.date("!%Y-%m-%dT%H:%M:%SZ") end
+local function now()
+    local ok,value=pcall(function() return DateTime.now():ToIsoDate() end)
+    if ok then return value end
+    return tostring(os.time())
+end
+local function streamingStatus()
+    local ok,value=pcall(function() return workspace.StreamingEnabled end)
+    if ok then return value end
+    return "indisponivel"
+end
 local function finite(x)
     if type(x)=="number" and x==x and math.abs(x)<math.huge then return x end
     return nil
@@ -112,10 +133,10 @@ local function movement()
     end
     return m
 end
-local report = {schema=3, mode="live_ui_and_passive_audit", createdUTC=now(),
+local report = {schema=3, revision="3.1", startup=bootSteps, mode="live_ui_and_passive_audit", createdUTC=now(),
     placeId=game.PlaceId, placeVersion=game.PlaceVersion,
     referencePlaceId=125887819364090, referenceVersion=1450,
-    streamingEnabled=workspace.StreamingEnabled,
+    streamingEnabled=streamingStatus(),
     limitations={"No direct remote calls or server source access", "Counts depend on streaming and session; live scope differs from export",
         "No remote direction, arguments, authorization or vulnerability confirmed",
         "No other player data, coordinates, event payloads or credentials collected",
@@ -159,7 +180,8 @@ end
 
 -- Interface baseada no tema e nos componentes New/Label/Corner/Stroke do nxxui.
 -- A geometria foi refeita para largura de celular, sem UIScale que encolha o texto.
-local gui=New("ScreenGui",{Name="WessAuditMobile",ResetOnSpawn=false,
+checkpoint("04 - Criando interface")
+local gui=New("ScreenGui",{Name="WessAuditMobile",ResetOnSpawn=false,Enabled=true,DisplayOrder=50,
     ZIndexBehavior=Enum.ZIndexBehavior.Sibling, IgnoreGuiInset=false, Parent=playerGui})
 local root=New("Frame",{Size=UDim2.fromScale(1,1),BackgroundTransparency=1,Parent=gui})
 local main=New("Frame",{Name="Main",Active=true,ClipsDescendants=true,
@@ -196,7 +218,16 @@ local alive=true
 local function bind(signal,fn)
     local c=signal:Connect(fn); table.insert(connections,c); return c
 end
-local function screen() return root.AbsoluteSize end
+local function screen()
+    local s=root.AbsoluteSize
+    if s.X>=10 and s.Y>=10 then return s end
+    local camera=workspace.CurrentCamera
+    if camera then
+        local v=camera.ViewportSize
+        if v.X>=10 and v.Y>=10 then return v end
+    end
+    return Vector2.new(360,640)
+end
 local winPos,winSize,dotPos
 local function clampPos(p,s)
     local v=screen()
@@ -256,7 +287,10 @@ bind(UserInputService.InputEnded,function(i)
     if g.kind=="dots" and not g.moved then setVisible(not main.Visible) end
 end)
 bind(root:GetPropertyChangedSignal("AbsoluteSize"),function() gesture=nil; applyLayout() end)
-bind(UserInputService.WindowFocusReleased,function() gesture=nil end)
+local focusOK,focusErr=pcall(function()
+    bind(UserInputService.WindowFocusReleased,function() gesture=nil end)
+end)
+if not focusOK then warn("[WessAudit] WindowFocusReleased: "..tostring(focusErr)) end
 bind(UserInputService.InputBegan,function(i,processed)
     if not processed and i.KeyCode==Enum.KeyCode.Insert then setVisible(not main.Visible) end
 end)
@@ -265,6 +299,7 @@ gui.Destroying:Connect(function()
     for _,c in ipairs(connections) do c:Disconnect() end
 end)
 applyLayout()
+checkpoint("05 - Layout inicial pronto")
 
 local tabs,activeTab={},"Inicio"
 local rowOrder=0
@@ -386,6 +421,7 @@ local function copyJSON()
 end
 
 -- Real client-side actions in a single-player test session. No direct remote calls.
+checkpoint("06 - Inicializando modulos de teste")
 local RS=game:GetService("ReplicatedStorage")
 local PPS=game:GetService("ProximityPromptService")
 local function at(root,path)
@@ -709,7 +745,7 @@ render=function()
             local keys={}; for k in pairs(BASE) do table.insert(keys,k) end; table.sort(keys)
             for _,k in ipairs(keys) do line(k..": "..s.counts[k].." | JSON: "..BASE[k]) end
             line("Total carregado: "..s.objectCount)
-            line("Streaming: "..tostring(workspace.StreamingEnabled))
+            line("Streaming: "..tostring(streamingStatus()))
             if not s.referenceVersionMatches then line("Versao ou Place diferente: comparacao apenas ilustrativa.") end
         else line("Sem leitura ainda.") end
         line("O escopo da leitura ao vivo difere do JSON. Streaming, sessao e interface alteram as contagens.")
@@ -784,9 +820,51 @@ render=function()
         line("A UI nao altera a camera. A automacao Speed usa MoveTo. Gestos sobre os botoes usam captura nativa da GUI.")
     end
 end
+checkpoint("07 - Criando abas")
 for i,name in ipairs({"Inicio","Testes","Observacao","Admin","Sistemas","Interacoes","Movimento","Inventario","Relatorio","Ajustes"}) do
     local b=button(nav,name,{Size=UDim2.fromOffset(104,36),LayoutOrder=i})
     tabs[name]=b
     b.Activated:Connect(function() activeTab=name; render() end)
 end
 render()
+checkpoint("08 - Interface carregada")
+setStatus("V3.1 carregada. Execute a leitura geral.")
+end -- initialize
+
+local function formatError(err)
+    local msg=tostring(err)
+    local ok,trace=pcall(function() return debug.traceback(msg,2) end)
+    return ok and trace or msg
+end
+local success,failure=xpcall(initialize,formatError)
+if not success then
+    local stage=bootSteps[#bootSteps]
+    local message="WessAudit 3.1 - erro de inicializacao\n"..(stage and stage.stage or "Antes da inicializacao").."\n"..tostring(failure)
+    warn(message)
+    -- Fallback local: permite ler o erro mesmo se a interface principal falhar.
+    local shown,showError=pcall(function()
+        local player=game:GetService("Players").LocalPlayer
+        local parent=player and player:FindFirstChildOfClass("PlayerGui")
+        if not parent then return end
+        local partial=parent:FindFirstChild("WessAuditMobile")
+        if partial then partial:Destroy() end
+        local previous=parent:FindFirstChild("WessAuditStartupError")
+        if previous then previous:Destroy() end
+        local g=Instance.new("ScreenGui")
+        g.Name="WessAuditStartupError"; g.ResetOnSpawn=false; g.DisplayOrder=51; g.Parent=parent
+        local f=Instance.new("Frame")
+        f.Size=UDim2.fromScale(.9,.58); f.Position=UDim2.fromScale(.05,.18)
+        f.BackgroundColor3=Color3.fromRGB(12,19,32); f.Active=true; f.Parent=g
+        local t=Instance.new("TextBox")
+        t.Size=UDim2.new(1,-20,1,-64); t.Position=UDim2.fromOffset(10,10)
+        t.BackgroundColor3=Color3.fromRGB(22,30,45); t.TextColor3=Color3.new(1,1,1)
+        t.TextSize=14; t.Font=Enum.Font.Code; t.MultiLine=true; t.TextWrapped=true
+        t.TextXAlignment=Enum.TextXAlignment.Left; t.TextYAlignment=Enum.TextYAlignment.Top
+        t.ClearTextOnFocus=false; t.Text=message; t.Parent=f
+        local b=Instance.new("TextButton")
+        b.Size=UDim2.new(1,-20,0,40); b.Position=UDim2.new(0,10,1,-46)
+        b.Text="Fechar"; b.TextSize=16; b.Parent=f
+        b.Activated:Connect(function() g:Destroy() end)
+    end)
+    if not shown then warn("[WessAudit] Fallback: "..tostring(showError)) end
+end
